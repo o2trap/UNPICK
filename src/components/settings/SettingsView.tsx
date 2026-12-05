@@ -4,9 +4,10 @@ import { CheckCircle2, Cpu, HardDrive, Loader2, Trash2, XCircle, Zap } from "luc
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/studio/StudioProvider";
-import { cachedModelBytes, clearModelCache, storageEstimate } from "@/lib/storage/model-cache";
+import { cachedModelBytes, clearModelCache, isModelCached, storageEstimate } from "@/lib/storage/model-cache";
+import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
-import { QUALITY_PRESETS } from "@/lib/separation/model-config";
+import { DEFAULT_MODEL, QUALITY_PRESETS } from "@/lib/separation/model-config";
 import type { QualityMode } from "@/types/separation";
 import { cn } from "@/lib/utils";
 
@@ -42,11 +43,13 @@ function Cap({ ok, label, detail }: { ok: boolean; label: string; detail?: strin
 export function SettingsView() {
   const { prefs, setPrefs, caps } = useStudio();
   const [cache, setCache] = useState<number | null>(null);
+  const [modelSaved, setModelSaved] = useState<boolean | null>(null);
   const [quota, setQuota] = useState<{ usage: number; quota: number } | null>(null);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
   const refresh = useCallback(async () => {
     setCache(await cachedModelBytes());
+    setModelSaved(await isModelCached(DEFAULT_MODEL));
     setQuota(await storageEstimate());
   }, []);
   // Reads browser storage, which only exists on the client.
@@ -95,7 +98,13 @@ export function SettingsView() {
         <PanelHeader title="Model cache" icon={<HardDrive />} />
         <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-sm">
-            <p className="text-foreground">Cached model files: <span className="font-mono tabular">{cache === null ? "…" : formatBytes(cache)}</span></p>
+            <p className="text-foreground">
+              Drum model:{" "}
+              <span className={modelSaved ? "text-success" : "text-muted-foreground"}>
+                {modelSaved === null ? "…" : modelSaved ? "saved on this device" : "not downloaded yet"}
+              </span>
+            </p>
+            <p className="mt-1 text-foreground">Cached model files: <span className="font-mono tabular">{cache === null ? "…" : formatBytes(cache)}</span></p>
             {quota && <p className="mt-1 text-xs text-muted-foreground">Site storage in use: {formatBytes(quota.usage)} of {formatBytes(quota.quota)} available</p>}
             <p className="mt-1 text-xs text-muted-foreground">Clearing frees space; the model is downloaded again (~90 MB) the next time you remove drums.</p>
           </div>
@@ -106,6 +115,8 @@ export function SettingsView() {
         </div>
         {cleared && <p role="status" className="border-t border-border px-5 py-3 text-xs text-success">Model cache cleared.</p>}
       </Panel>
+
+      <InstallPrompt variant="card" />
     </div>
   );
 }

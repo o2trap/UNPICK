@@ -13,6 +13,7 @@ import { useExport } from "@/hooks/useExport";
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type Preferences } from "@/lib/settings";
 import { DEFAULT_RENDER, type RenderSettings } from "@/lib/audio/audio-reconstruction";
 import { detectCapabilities, type DeviceCapabilities } from "@/lib/device";
+import { requestPersistentStorage } from "@/lib/pwa";
 import type { MonitorMode } from "@/lib/audio/playback-engine";
 
 export interface StemResult {
@@ -81,8 +82,11 @@ function useStudioState() {
   const removeDrums = useCallback(async () => {
     if (!audio) return;
     const quality = prefs.quality;
-    const result = await processing.run(audio.pcm, { quality, backend: prefs.backend });
+    const result = await processing.run(audio.pcm, { quality, backend: prefs.backend, instruments: ["drums"] });
     if (result) {
+      // The model is now in Cache Storage: ask the browser to keep it (no prompt from here;
+      // Chromium/Safari decide silently). Matters most for installed home-screen apps on iOS.
+      void requestPersistentStorage({ allowPrompt: false });
       // A running export keeps its own copy of the previous stem and finishes normally.
       setStem({ ...result, quality });
       player.engine?.setDrums(result.drums, audio.pcm.sampleRate);

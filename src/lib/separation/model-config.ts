@@ -1,4 +1,4 @@
-import type { QualityMode } from "@/types/separation";
+import type { Instrument, QualityMode } from "@/types/separation";
 
 /**
  * Static description of a browser-compatible separation model. New models can be added by
@@ -19,19 +19,35 @@ export interface ModelConfig {
   outputs: { spec: string; wave: string };
 }
 
-export const HTDEMUCS_FT_DRUMS: ModelConfig = {
-  id: "htdemucs-ft-drums-v1",
-  name: "HTDemucs v4 · fine-tuned drums (Meta, MIT)",
-  license: "MIT",
-  sampleRate: 44100,
-  segmentLength: 343980, // 7.8 s, the HTDemucs training segment
-  nFreqs: 2048,
-  nFrames: 336,
-  path: "htdemucs-ft-drums-v1",
-  inputs: { wave: "mix", spec: "mag" },
-  outputs: { spec: "drums_spec", wave: "drums_wave" },
+function htdemucsFt(inst: Instrument, label: string, totalBytes: number): ModelConfig & { instrument: Instrument; label: string; totalBytes: number } {
+  return {
+    instrument: inst,
+    label,
+    totalBytes,
+    id: `htdemucs-ft-${inst}-v1`,
+    name: `HTDemucs v4 · fine-tuned ${inst} (Meta, MIT)`,
+    license: "MIT",
+    sampleRate: 44100,
+    segmentLength: 343980, // 7.8 s, the HTDemucs training segment
+    nFreqs: 2048,
+    nFrames: 336,
+    path: `htdemucs-ft-${inst}-v1`,
+    inputs: { wave: "mix", spec: "mag" },
+    outputs: { spec: `${inst}_spec`, wave: `${inst}_wave` },
+  };
+}
+
+export type StemModelConfig = ReturnType<typeof htdemucsFt>;
+
+/** One fine-tuned HTDemucs specialist per instrument (the four networks of `htdemucs_ft`). */
+export const STEM_MODELS: Record<Instrument, StemModelConfig> = {
+  drums: htdemucsFt("drums", "Drums", 90407897),
+  bass: htdemucsFt("bass", "Bass", 90407894),
+  vocals: htdemucsFt("vocals", "Vocals", 90407984),
+  other: htdemucsFt("other", "Other (guitars, keys, synths)", 90407901),
 };
 
+export const HTDEMUCS_FT_DRUMS: ModelConfig = STEM_MODELS.drums;
 export const DEFAULT_MODEL = HTDEMUCS_FT_DRUMS;
 
 export interface QualityPreset {

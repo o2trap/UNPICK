@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Menu, ShieldCheck, X } from "lucide-react";
 import { Logo } from "./Logo";
 import { cn } from "@/lib/utils";
+import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 
 const NAV = [
   { href: "/", label: "Home" },
@@ -53,6 +54,7 @@ export function Header() {
           </ul>
         </nav>
         <div className="ml-auto flex items-center gap-2">
+          <InstallPrompt variant="button" />
           <LocalBadge className="hidden sm:inline-flex" />
           <button
             type="button"

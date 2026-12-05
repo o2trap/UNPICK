@@ -28,6 +28,7 @@ Constraints we checked:
 | Chunking / overlap-add / shifts | `lib/audio/audio-chunking.ts`, `lib/separation/drum-extractor.ts` |
 | Model inference (one window) | `lib/separation/onnx-segment.ts` |
 | Model download, verify, cache | `lib/separation/model-loader.ts`, `lib/storage/model-cache.ts` |
+| Install to home screen (PWA), service worker, persistent storage | `app/manifest.ts`, `public/sw.js`, `lib/pwa.ts`, `components/pwa/*` (see docs/PWA.md) |
 | Worker orchestration, backend choice, GPU→CPU fallback, error classification | `workers/separation.worker.ts` |
 | Main-thread job control and cancellation | `lib/separation/separation-engine.ts`, `hooks/useAudioProcessing.ts` |
 | Reconstruction (subtract, gain, mono fold, fades, LUFS, peak ceiling) | `lib/audio/audio-reconstruction.ts`, `lib/audio/loudness.ts` |
