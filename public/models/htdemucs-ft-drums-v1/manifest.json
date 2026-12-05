@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-ft-drums-v1",
+  "file": "htdemucs_ft_drums_fp16.onnx",
+  "totalBytes": 90407897,
+  "sha256": "72c6882671081153e8cd00b53b90342bd06b9aaa8211ca570386009d48400d43",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "d780d55f763afe4fc05ba982d13b9843f0e355b28372ba90b13b0dbf414ab81e"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 43221977,
+      "sha256": "d23baa45b33fddcd34a06dcd0abc6c09d1059f37b378916391e915baf531349a"
+    }
+  ]
+}

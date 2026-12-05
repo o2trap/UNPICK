@@ -1,0 +1,175 @@
+{
+  "date": "2026-12-05T21:19:50.776Z",
+  "results": [
+    {
+      "name": "cross-origin isolated (multi-threaded WASM available)",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "privacy statement shown",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "rejects notes.txt with a friendly error",
+      "ok": true,
+      "info": "Unsupported file type. Please choose an MP3, WAV or FLAC file."
+    },
+    {
+      "name": "rejects corrupt.mp3 with a friendly error",
+      "ok": true,
+      "info": "This file could not be decoded. It may be corrupted, DRM-protected, or use an encoding your browser doesn't support."
+    },
+    {
+      "name": "rejects truncated.wav with a friendly error",
+      "ok": true,
+      "info": "This file could not be decoded. It may be corrupted, DRM-protected, or use an encoding your browser doesn't support."
+    },
+    {
+      "name": "song-44k-stereo.wav: metadata shows 44.1 kHz / Stereo",
+      "ok": true,
+      "info": "FORMAT WAV · 16-bit SIZE 2.0 MB DURATION 0:12 SAMPLE RATE 44.1 kHz CHANNELS Stereo"
+    },
+    {
+      "name": "cancel stops processing and resets the UI",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav: separation completes (Balanced)",
+      "ok": true,
+      "info": "31.1 s for 12 s of audio"
+    },
+    {
+      "name": "song-44k-stereo.wav: monitor switching enabled",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav: download name",
+      "ok": true,
+      "info": "song-44k-stereo-drumless.wav"
+    },
+    {
+      "name": "song-44k-stereo.wav: export keeps sample rate, channels and length",
+      "ok": true,
+      "info": "44100 Hz, 2 ch, 529200 samples, 24-bit"
+    },
+    {
+      "name": "song-44k-stereo.wav: drumless SDR vs true drum-free stem ≥ 15 dB",
+      "ok": true,
+      "info": "23.01 dB (unprocessed mix: 1.21 dB)"
+    },
+    {
+      "name": "song-44k-stereo.mp3: metadata shows 44.1 kHz / Stereo",
+      "ok": true,
+      "info": "FORMAT MP3 SIZE 282.9 KB DURATION 0:12 SAMPLE RATE 44.1 kHz CHANNELS Stereo"
+    },
+    {
+      "name": "song-44k-stereo.mp3: separation completes (Fast)",
+      "ok": true,
+      "info": "20.0 s for 12 s of audio"
+    },
+    {
+      "name": "song-44k-stereo.mp3: monitor switching enabled",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.mp3: download name",
+      "ok": true,
+      "info": "song-44k-stereo-drumless.wav"
+    },
+    {
+      "name": "song-44k-stereo.mp3: export keeps sample rate, channels and length",
+      "ok": true,
+      "info": "44100 Hz, 2 ch, 529200 samples, 16-bit"
+    },
+    {
+      "name": "song-44k-stereo.mp3: drumless SDR vs true drum-free stem ≥ 10 dB",
+      "ok": true,
+      "info": "22.31 dB (unprocessed mix: n/a)"
+    },
+    {
+      "name": "song-48k-stereo.flac: metadata shows 48 kHz / Stereo",
+      "ok": true,
+      "info": "FORMAT FLAC · 24-bit SIZE 2.1 MB DURATION 0:12 SAMPLE RATE 48 kHz CHANNELS Stereo"
+    },
+    {
+      "name": "song-48k-stereo.flac: separation completes (High Quality)",
+      "ok": true,
+      "info": "57.3 s for 12 s of audio"
+    },
+    {
+      "name": "ETA shown during separation",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-48k-stereo.flac: monitor switching enabled",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-48k-stereo.flac: download name",
+      "ok": true,
+      "info": "song-48k-stereo-drumless.wav"
+    },
+    {
+      "name": "song-48k-stereo.flac: export keeps sample rate, channels and length",
+      "ok": true,
+      "info": "48000 Hz, 2 ch, 576000 samples, 24-bit"
+    },
+    {
+      "name": "song-48k-stereo.flac: drumless SDR vs true drum-free stem ≥ 15 dB",
+      "ok": true,
+      "info": "21.03 dB (unprocessed mix: n/a)"
+    },
+    {
+      "name": "song-22k-mono.wav: metadata shows 22.05 kHz / Mono",
+      "ok": true,
+      "info": "FORMAT WAV · 16-bit SIZE 516.9 KB DURATION 0:12 SAMPLE RATE 22.05 kHz CHANNELS Mono"
+    },
+    {
+      "name": "song-22k-mono.wav: separation completes (Fast)",
+      "ok": true,
+      "info": "21.0 s for 12 s of audio"
+    },
+    {
+      "name": "song-22k-mono.wav: monitor switching enabled",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-22k-mono.wav: download name",
+      "ok": true,
+      "info": "song-22k-mono-drumless.mp3"
+    },
+    {
+      "name": "song-22k-mono.wav: MP3 export is a valid MP3 stream",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-22k-mono.wav: drumless SDR vs true drum-free stem ≥ 9.5 dB",
+      "ok": true,
+      "info": "10.45 dB (unprocessed mix: 3.70 dB)"
+    },
+    {
+      "name": "no request left the site's origin",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "no upload requests (only GET/HEAD)",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "model parts cached in Cache Storage",
+      "ok": true,
+      "info": "2 entries"
+    }
+  ]
+}
