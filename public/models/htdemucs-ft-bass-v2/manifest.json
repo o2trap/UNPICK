@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-ft-bass-v2",
+  "file": "htdemucs_ft_bass_lowmem.onnx",
+  "totalBytes": 90719405,
+  "sha256": "6c9b267737a80fb8247419aa571c683d61bd7de9afc00af494c52ae010bc3d8e",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "5819cc33edfdcc08b11ae8353e1ddf7a24f95cbc856b9f62649ae70088851f99"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 43533485,
+      "sha256": "2b881e601f04efa4e6600ded58719c2f8277d8270ced804c51af067307645558"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-ft-vocals-v2",
+  "file": "htdemucs_ft_vocals_lowmem.onnx",
+  "totalBytes": 90719426,
+  "sha256": "04955442c7db2e9728487342b379ebb0cb0ecbdbb30cad9dab692df208695bf1",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "8a3109cb522568bf39eec67bad1fad150342c0ddee81ad5ee9ac5bf1dd3eaff7"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 43533506,
+      "sha256": "cbb9a6b4cfd329848e9c927aef5ea23ff45cf10b1125eea1e2867a167a9dd3c8"
+    }
+  ]
+}

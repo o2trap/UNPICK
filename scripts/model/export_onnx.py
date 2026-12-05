@@ -39,6 +39,92 @@ CHECKPOINTS = {
 }
 
 
+class HeadwiseMHA(nn.Module):
+    """Drop-in replacement for nn.MultiheadAttention (batch_first, no masks, eval) that computes
+    attention one head at a time. Mathematically identical, but the [heads, Lq, Lk] score
+    tensor (220 MB per layer for HTDemucs' 2688-token self-attention) is never materialised at
+    once: each head's 28 MB scores are freed before the next head starts. This brings the
+    model's peak inference memory within iPhone Safari's ~1.5-2 GB per-tab limit."""
+
+    def __init__(self, mha: nn.MultiheadAttention):
+        super().__init__()
+        assert mha.batch_first and mha._qkv_same_embed_dim and mha.in_proj_bias is not None
+        self.h = mha.num_heads
+        self.d = mha.embed_dim // mha.num_heads
+        self.w = mha.in_proj_weight
+        self.b = mha.in_proj_bias
+        self.out = mha.out_proj
+
+    def forward(self, q, k, v, attn_mask=None, key_padding_mask=None, need_weights=False, **_):
+        assert attn_mask is None and key_padding_mask is None
+        E = self.h * self.d
+        scale = self.d ** -0.5
+        heads = []
+        dep = None
+        for i in range(self.h):
+            sl = slice(i * self.d, (i + 1) * self.d)
+            qi = nn.functional.linear(q, self.w[sl], self.b[sl])
+            if dep is not None:
+                # Zero-valued data dependency on the previous head, so runtimes cannot schedule
+                # every head's score matrix concurrently (which would undo the memory saving).
+                qi = qi + dep
+            ki = nn.functional.linear(k, self.w[E + i * self.d:E + (i + 1) * self.d], self.b[E + i * self.d:E + (i + 1) * self.d])
+            vi = nn.functional.linear(v, self.w[2 * E + i * self.d:2 * E + (i + 1) * self.d], self.b[2 * E + i * self.d:2 * E + (i + 1) * self.d])
+            a = torch.softmax((qi * scale) @ ki.transpose(-1, -2), dim=-1)
+            hi = a @ vi
+            heads.append(hi)
+            dep = hi[:, :1, :1] * 0.0
+        return self.out(torch.cat(heads, dim=-1)), None
+
+
+def headwise_attention(model: nn.Module) -> int:
+    """Swap every nn.MultiheadAttention in the model for HeadwiseMHA. Returns the count."""
+    n = 0
+    for parent in model.modules():
+        for name, child in list(parent.named_children()):
+            if isinstance(child, nn.MultiheadAttention):
+                setattr(parent, name, HeadwiseMHA(child))
+                n += 1
+    return n
+
+
+class FreqChunkedConv2d(nn.Module):
+    """Drop-in replacement for a stride-1 nn.Conv2d that convolves the input in frequency
+    strips (with the kernel's halo rows), then concatenates. Mathematically identical, but
+    ONNX Runtime's im2col workspace shrinks by the chunk count: HTDemucs' last decoder
+    rewrite (48 ch, 3x3, 512x336) otherwise needs a ~300 MB temporary buffer."""
+
+    def __init__(self, conv: nn.Conv2d, chunks: int = 8):
+        super().__init__()
+        assert conv.stride == (1, 1) and conv.dilation == (1, 1) and conv.groups == 1
+        assert isinstance(conv.padding, tuple)
+        self.conv = conv
+        self.chunks = chunks
+        self.kh = conv.kernel_size[0]
+        self.ph, self.pw = conv.padding
+
+    def forward(self, x):
+        Fq = x.shape[2]
+        out_rows = Fq + 2 * self.ph - self.kh + 1
+        xp = nn.functional.pad(x, (0, 0, self.ph, self.ph))
+        step = -(-out_rows // self.chunks)
+        parts = []
+        for r0 in range(0, out_rows, step):
+            r1 = min(out_rows, r0 + step)
+            parts.append(nn.functional.conv2d(xp[:, :, r0:r1 + self.kh - 1], self.conv.weight, self.conv.bias, 1, (0, self.pw)))
+        return torch.cat(parts, dim=2)
+
+
+def chunk_decoder_convs(model: nn.Module) -> int:
+    """Wrap the frequency-branch decoder 'rewrite' convolutions (the im2col memory peak)."""
+    n = 0
+    for dec in model.decoder:
+        if isinstance(dec.rewrite, nn.Conv2d) and dec.rewrite.stride == (1, 1) and dec.rewrite.kernel_size != (1, 1):
+            dec.rewrite = FreqChunkedConv2d(dec.rewrite)
+            n += 1
+    return n
+
+
 class StemCore(nn.Module):
     def __init__(self, m, source):
         super().__init__()
@@ -123,9 +209,19 @@ def main():
     model = load_model(ckpt)
     model.eval()
     assert model.cac and model.nfft == 4096 and model.samplerate == 44100
-    core = StemCore(model, source).eval()
     mix = torch.randn(1, 2, SEGMENT)
     mag = torch.randn(1, 4, FREQS, FRAMES)
+    with torch.no_grad():
+        ref = StemCore(model, source).eval()(mix, mag)
+    swapped = headwise_attention(model)
+    chunked = chunk_decoder_convs(model)
+    print(f"frequency-chunked decoder convolutions: {chunked}")
+    core = StemCore(model, source).eval()
+    with torch.no_grad():
+        got = core(mix, mag)
+    err = max((a - b).abs().max().item() for a, b in zip(ref, got))
+    print(f"head-wise attention: {swapped} layers swapped, max abs diff vs original {err:.2e}")
+    assert err < 1e-3, "head-wise attention changed the output"
     with torch.no_grad():
         torch.onnx.export(
             core, (mix, mag), out,
