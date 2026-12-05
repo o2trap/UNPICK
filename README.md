@@ -127,7 +127,7 @@ Measured on this project's CI container (4 vCPU, **no GPU**, Chromium, multi-thr
 | Balanced | 33 s (includes first model load) | ~2.5× |
 | High Quality | 57 s | ~4.8× |
 
-A single 7.8 s inference window takes ~9.5 s on that 4-core CPU. On a typical modern laptop with WebGPU, expect much faster than real time. On phones, expect several times slower than real time. Times are per instrument: models run one after another, so removing two instruments takes about twice as long (cached stems are reused). Memory: about 1–1.5 GB for a 4-minute song (one model is loaded at a time; each extra stem adds a copy of the song's PCM). DRUMLESS warns about long files and refuses tracks over 30 minutes.
+A single 7.8 s inference window takes ~9.5 s on that 4-core CPU. On a typical modern laptop with WebGPU, expect much faster than real time. On phones, expect several times slower than real time. Times are per instrument: models run one after another, so removing two instruments takes about twice as long (cached stems are reused). Memory: the tab peaks at about 1.4 GB for a 3-minute song (measured in Chromium on the WASM backend; one model is loaded at a time; each extra stem adds a copy of the song's PCM). DRUMLESS warns about long files and refuses tracks over 30 minutes; on iPhone/iPad, where Safari reloads a tab that goes over its memory limit, it warns above 6 minutes and refuses tracks over 12 minutes.
 
 ## Limitations
 
