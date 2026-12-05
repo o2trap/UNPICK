@@ -5,11 +5,12 @@ import { useStudio } from "@/components/studio/StudioProvider";
 import { formatTime } from "@/lib/audio/audio-buffer-utils";
 import { cn } from "@/lib/utils";
 import type { MonitorMode } from "@/lib/audio/playback-engine";
+import { trackNames } from "@/lib/instrument-labels";
 
-const MODES: { id: MonitorMode; label: string; key: string }[] = [
-  { id: "original", label: "Original", key: "1" },
-  { id: "drumless", label: "Drumless", key: "2" },
-  { id: "drums", label: "Drum stem", key: "3" },
+const MODES: { id: MonitorMode; key: string }[] = [
+  { id: "original", key: "1" },
+  { id: "result", key: "2" },
+  { id: "removed", key: "3" },
 ];
 
 function IconButton({ label, onClick, active, children, className, disabled }: { label: string; onClick: () => void; active?: boolean; children: React.ReactNode; className?: string; disabled?: boolean }) {
@@ -35,7 +36,9 @@ function IconButton({ label, onClick, active, children, className, disabled }: {
 export function PlaybackControls() {
   const s = useStudio();
   const { state, engine } = s.player;
-  const hasStem = !!s.stem;
+  const hasStem = !!s.stem && s.applied.length > 0;
+  const names = trackNames(s.applied);
+  const label = (m: MonitorMode) => (m === "original" ? names.original : m === "result" ? names.processed : names.removed);
   return (
     <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
       <div className="flex items-center gap-1">
@@ -83,15 +86,15 @@ export function PlaybackControls() {
                 aria-checked={active}
                 disabled={disabled}
                 onClick={() => s.setMode(m.id)}
-                title={disabled ? "Remove drums first" : `${m.label} (${m.key})`}
+                title={disabled ? "Remove an instrument first" : `${label(m.id)} (${m.key})`}
                 className={cn(
                   "min-h-9 cursor-pointer rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
                   active && m.id === "original" && "bg-accent text-foreground",
-                  active && m.id === "drumless" && "bg-violet text-white hover:text-white",
-                  active && m.id === "drums" && "bg-amber-500/90 text-black hover:text-black",
+                  active && m.id === "result" && "bg-violet text-white hover:text-white",
+                  active && m.id === "removed" && "bg-amber-500/90 text-black hover:text-black",
                 )}
               >
-                {m.label}
+                {label(m.id)}
               </button>
             );
           })}
@@ -99,9 +102,9 @@ export function PlaybackControls() {
         <button
           type="button"
           disabled={!hasStem}
-          onClick={() => s.setMode(s.mode === "original" ? "drumless" : "original")}
-          title="A/B: toggle Original ↔ Drumless (B)"
-          aria-label="A/B compare original and drumless (B)"
+          onClick={() => s.setMode(s.mode === "original" ? "result" : "original")}
+          title={`A/B: toggle ${names.original} ↔ ${names.processed} (B)`}
+          aria-label={`A/B compare ${names.original.toLowerCase()} and ${names.processed.toLowerCase()} (B)`}
           className="min-h-9 cursor-pointer rounded-lg border border-border px-3 font-mono text-xs font-semibold tracking-wider text-muted-foreground transition-colors hover:border-violet/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
         >
           A/B

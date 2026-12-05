@@ -23,7 +23,7 @@ export function Studio() {
             Take the drums out.<br className="hidden sm:block" /> <span className="bg-gradient-to-r from-violet-soft to-blue-soft bg-clip-text text-transparent">You play them.</span>
           </h1>
           <p className="mx-auto mt-4 max-w-xl text-pretty text-base leading-relaxed text-muted-foreground">
-            Drop in any song. DRUMLESS separates the drum kit from the mix with a state-of-the-art AI model running on your own hardware, so you can play along to the rest of the band.
+            Drop in any song. DRUMLESS separates the drums — or the bass, vocals or other instruments you choose — from the mix with state-of-the-art AI models running on your own hardware, detects the tempo for a built-in metronome, and lets you play along to the rest of the band.
           </p>
         </div>
         <div className="mx-auto mt-10 max-w-3xl">
@@ -35,9 +35,9 @@ export function Studio() {
         </div>
         <ul className="mx-auto mt-14 grid max-w-4xl gap-4 sm:grid-cols-3">
           {[
-            { icon: AudioLines, title: "Real source separation", body: "Meta's HTDemucs v4 drums model — the same network used in pro stem tools, not an EQ trick." },
+            { icon: AudioLines, title: "Real source separation", body: "Meta's HTDemucs v4 models for drums, bass, vocals and other — the same networks used in pro stem tools, not an EQ trick. Each ~90 MB model downloads the first time you remove that instrument, then stays cached." },
             { icon: ShieldCheck, title: "100% on-device", body: "No uploads, no servers, no accounts. Files are read into this tab's memory only." },
-            { icon: Cpu, title: "WebGPU accelerated", body: "Uses your GPU where the browser supports WebGPU, with a multi-threaded WebAssembly fallback." },
+            { icon: Cpu, title: "WebGPU accelerated", body: "Uses your GPU where the browser supports WebGPU, with a multi-threaded WebAssembly fallback. Tempo detection and the metronome work instantly, before any model runs." },
           ].map(({ icon: Icon, title, body }) => (
             <li key={title} className="rounded-xl border border-border bg-panel p-5">
               <Icon className="size-5 text-violet-soft" aria-hidden="true" />

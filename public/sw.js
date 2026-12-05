@@ -11,15 +11,20 @@
  * the page receives and crossOriginIsolated stays true when the app is opened from cache.
  *
  * Bump SHELL_VERSION when anything under /ort/ or /encoders/ changes (those file names are not
- * content-hashed). /_next/static/* is content-hashed, so a normal deploy needs no bump.
+ * content-hashed). /_next/static/* is content-hashed, so a normal deploy needs no bump. /icons/*
+ * is not hashed either, so it is served stale-while-revalidate: a changed icon reaches returning
+ * users on their next visit without a version bump.
  */
-const SHELL_VERSION = "v1";
+// v2: worker scripts are cached per URL fragment and re-wrapped (see workerScript below).
+const SHELL_VERSION = "v2";
 const CACHE_PREFIX = "drumless-shell-";
 const STATIC_CACHE = `${CACHE_PREFIX}static-${SHELL_VERSION}`;
 const PAGES_CACHE = `${CACHE_PREFIX}pages-${SHELL_VERSION}`;
 
 /** Path prefixes served cache-first. */
-const CACHE_FIRST_PREFIXES = ["/_next/static/", "/ort/", "/encoders/", "/icons/"];
+const CACHE_FIRST_PREFIXES = ["/_next/static/", "/ort/", "/encoders/"];
+/** Path prefixes served from cache immediately and refreshed in the background. */
+const REVALIDATE_PREFIXES = ["/icons/"];
 /** Never intercepted, whatever else matches. */
 const BYPASS_PREFIXES = ["/models/", "/sw.js"];
 /** Upper bound on entries in the static cache; older hashed chunks from past deploys are trimmed. */
@@ -51,6 +56,15 @@ function isCacheFirst(url) {
   return CACHE_FIRST_PREFIXES.some((p) => url.pathname.startsWith(p));
 }
 
+function isRevalidated(url) {
+  return REVALIDATE_PREFIXES.some((p) => url.pathname.startsWith(p));
+}
+
+/** Static cache entries: hashed/versioned files and icons. */
+function isStaticCached(url) {
+  return isCacheFirst(url) || isRevalidated(url);
+}
+
 /** Only complete, same-origin, non-redirected 200 responses are stored. */
 function isCacheable(response) {
   return !!response && response.status === 200 && response.type === "basic" && !response.redirected;
@@ -78,6 +92,61 @@ async function cacheFirst(request) {
     trim(STATIC_CACHE, MAX_STATIC_ENTRIES).catch(() => {});
   }
   return response;
+}
+
+/**
+ * Worker scripts need special handling. Turbopack starts EVERY module worker from the same
+ * /_next/static/chunks/turbopack-worker-<hash>.js file and passes the worker's own chunk list in
+ * the URL fragment (#params=...). Two things break with plain cache-first:
+ *   1. Cache Storage ignores fragments, so the analysis, separation and export workers would all
+ *      get whichever entry was stored first.
+ *   2. A Response that carries its own URL (any network or cached Response) makes the worker's
+ *      self.location that URL, which has no fragment, so the worker loses its params.
+ * So the cache key encodes the fragment, and the page always gets a fresh URL-less Response
+ * (the browser then uses the request URL, fragment included).
+ */
+function isWorkerScript(request, url) {
+  return request.destination === "worker" || request.destination === "sharedworker" || url.pathname.includes("turbopack-worker");
+}
+
+function workerKey(url) {
+  const u = new URL(url.href);
+  const frag = u.hash;
+  u.hash = "";
+  if (frag) u.searchParams.set("__sw_fragment", frag);
+  return u.href;
+}
+
+async function rewrap(response) {
+  const body = await response.arrayBuffer();
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+async function workerScript(request, url) {
+  const cache = await caches.open(STATIC_CACHE);
+  const key = workerKey(url);
+  const hit = await cache.match(key);
+  if (hit) return rewrap(hit);
+  const response = await fetch(request);
+  if (isCacheable(response)) {
+    await cache.put(key, response.clone());
+    trim(STATIC_CACHE, MAX_STATIC_ENTRIES).catch(() => {});
+  }
+  return rewrap(response);
+}
+
+async function staleWhileRevalidate(event) {
+  const cache = await caches.open(STATIC_CACHE);
+  const hit = await cache.match(event.request);
+  const refresh = fetch(event.request).then(async (response) => {
+    if (isCacheable(response)) await cache.put(event.request, response.clone());
+    return response;
+  });
+  if (hit) {
+    event.waitUntil(refresh.catch(() => {}));
+    return hit;
+  }
+  return refresh;
 }
 
 async function networkFirstPage(request, url) {
@@ -108,8 +177,12 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(networkFirstPage(request, url));
     return;
   }
-  if (isCacheFirst(url)) {
+  if (isCacheFirst(url) && isWorkerScript(request, url)) {
+    event.respondWith(workerScript(request, url));
+  } else if (isCacheFirst(url)) {
     event.respondWith(cacheFirst(request));
+  } else if (isRevalidated(url)) {
+    event.respondWith(staleWhileRevalidate(event));
   }
   // Everything else (RSC payloads, manifest, API-less data) goes straight to the network.
 });
@@ -141,7 +214,7 @@ self.addEventListener("message", (event) => {
             if (await pagesCache.match(key)) continue;
             const res = await fetch(url.href, { credentials: "same-origin" });
             if (isCacheable(res)) await pagesCache.put(key, res);
-          } else if (isCacheFirst(url)) {
+          } else if (isStaticCached(url)) {
             if (await staticCache.match(url.href)) continue;
             const res = await fetch(url.href, { credentials: "same-origin" });
             if (isCacheable(res)) await staticCache.put(url.href, res);

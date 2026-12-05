@@ -32,6 +32,27 @@ export function subtractStem(original: Float32Array[], stem: Float32Array[], amo
   });
 }
 
+/**
+ * Σ stems[id] over `instruments` (missing stems skipped), with `channels` output channels (mono
+ * stems are broadcast). Returns null when none of the instruments has a stem, or a single stem
+ * as-is (no copy) when only one contributes. Used for the "removed" waveform/peaks.
+ */
+export function sumStems(stems: Partial<Record<string, Float32Array[]>>, instruments: readonly string[], channels: number): Float32Array[] | null {
+  const parts = [...new Set(instruments)].map((id) => stems[id]).filter((s): s is Float32Array[] => !!s && s.length > 0);
+  if (!parts.length) return null;
+  if (parts.length === 1 && parts[0].length >= channels) return parts[0];
+  const n = parts[0][0].length;
+  return Array.from({ length: Math.max(1, channels) }, (_, c) => {
+    const out = new Float32Array(n);
+    for (const p of parts) {
+      const d = p[c] ?? p[0];
+      const m = Math.min(n, d.length);
+      for (let i = 0; i < m; i++) out[i] += d[i];
+    }
+    return out;
+  });
+}
+
 export function peakOf(channels: Float32Array[]): number {
   let p = 0;
   for (const ch of channels) for (let i = 0; i < ch.length; i++) { const a = Math.abs(ch[i]); if (a > p) p = a; }

@@ -11,6 +11,9 @@ class MemCache {
   async put(url: string, res: Response) {
     this.store.set(url, res);
   }
+  async delete(url: string) {
+    return this.store.delete(url);
+  }
   async keys() {
     return [...this.store.keys()].map((u) => ({ url: u }));
   }
@@ -60,6 +63,20 @@ describe("model cache", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(manifest), { status: 200 })));
     expect(await isModelCached(m)).toBe(false);
     expect(cache.store.has(manifestUrl(m))).toBe(true);
+  });
+
+  it("prefers the network manifest when online, so a model updated in place is not reported as cached", async () => {
+    const m = STEM_MODELS.other;
+    await putCachedManifest(m, manifest);
+    await putCached(partUrl(m, manifest.parts[0]), new ArrayBuffer(4));
+    await putCached(partUrl(m, manifest.parts[1]), new ArrayBuffer(2));
+    expect(await isModelCached(m)).toBe(true); // offline: the cached manifest is used
+    const updated = { parts: [manifest.parts[0], { file: "part-01.bin", bytes: 2, sha256: "c".repeat(64) }] };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(updated), { status: 200 })));
+    expect(await isModelCached(m)).toBe(false); // the new part-01 is not in the cache
+    // The superseded part was deleted; the unchanged one was kept.
+    expect(cache.store.has(partUrl(m, manifest.parts[1]))).toBe(false);
+    expect(cache.store.has(partUrl(m, manifest.parts[0]))).toBe(true);
   });
 
   it("requests persistent storage when supported", async () => {

@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-ft-drums-v2",
+  "file": "htdemucs_ft_drums_lowmem.onnx",
+  "totalBytes": 90719414,
+  "sha256": "c27824815b91c38d3ca8a5f695da4180513617dd7371ea0739c102733086aca8",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "2e62e672fe7c12cbd559e700b70db9c5e047749bbf38427ce87043eeb4e5c585"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 43533494,
+      "sha256": "4bf1f920a61535e619b486b50c6e723dc67b30825daa446741d971fa99de3c8f"
+    }
+  ]
+}

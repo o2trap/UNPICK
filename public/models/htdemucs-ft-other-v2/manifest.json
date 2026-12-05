@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-ft-other-v2",
+  "file": "htdemucs_ft_other_lowmem.onnx",
+  "totalBytes": 90719414,
+  "sha256": "669b8ab298eaaae0337eca4b25f0a1eb1a6d96188d8ce035fa1e7cb693109c2a",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "a43346cc4e0bb16bfc9f68d1d1ea4728a2a75037e517f296b5691739f52adbf3"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 43533494,
+      "sha256": "39152694064d8e7787567f1d0ac8d3dd1e4b44d088f6f864a450fa19c3fa5bfb"
+    }
+  ]
+}

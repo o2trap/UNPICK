@@ -1,10 +1,18 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SeparationEngine, SeparationError, type SeparationResult } from "@/lib/separation/separation-engine";
-import type { ProcessingProgress, SeparationOptions } from "@/types/separation";
+import type { Backend, ProcessingProgress, SeparationOptions, StemSet } from "@/types/separation";
 import type { PcmAudio } from "@/types/audio";
 
 const IDLE: ProcessingProgress = { stage: "idle", fraction: 0, message: "Ready" };
+const TERMINAL: readonly ProcessingProgress["stage"][] = ["idle", "complete", "cancelled", "error"];
+
+/** How a run ended. Failed and cancelled runs still carry the stems they finished. */
+export type RunOutcome =
+  | { status: "complete"; result: SeparationResult }
+  | { status: "cancelled" | "failed"; partial: StemSet; backend?: Backend }
+  /** A newer run, a reset or a new import replaced this one: its output must be ignored. */
+  | { status: "superseded" };
 
 export function useAudioProcessing() {
   const engine = useRef<SeparationEngine | null>(null);
@@ -31,7 +39,12 @@ export function useAudioProcessing() {
     };
   }, []);
 
-  const run = useCallback(async (pcm: PcmAudio, options: SeparationOptions): Promise<SeparationResult | null> => {
+  /**
+   * Separates every instrument in `options.instruments` (must be non-empty). Resolves with all
+   * stems when the run completes; on failure or cancel with the stems it finished before that;
+   * "superseded" when a newer run or a reset replaced it.
+   */
+  const run = useCallback(async (pcm: PcmAudio, options: SeparationOptions): Promise<RunOutcome> => {
     engine.current ??= new SeparationEngine();
     const id = ++runId.current;
     const current = () => id === runId.current;
@@ -42,19 +55,21 @@ export function useAudioProcessing() {
     setProgress({ stage: "loading-audio", fraction: 0, message: "Loading audio" });
     try {
       const result = await engine.current.separate(pcm.channels, pcm.sampleRate, options, (p) => current() && setProgress(p));
-      if (!current()) return null;
+      if (!current()) return { status: "superseded" };
       setProgress({ stage: "complete", fraction: 1, message: `Complete in ${formatDuration(result.elapsedSec)}`, backend: result.backend });
-      return result;
+      return { status: "complete", result };
     } catch (e) {
-      if (!current()) return null; // superseded (e.g. a new song was imported)
+      if (!current()) return { status: "superseded" }; // e.g. a new song was imported
+      const partial = e instanceof SeparationError ? e.partial : {};
+      const backend = e instanceof SeparationError ? e.partialBackend : undefined;
       if (e instanceof SeparationError && e.code === "cancelled") {
         setProgress({ stage: "cancelled", fraction: 0, message: "Cancelled" });
-      } else {
-        const err = e instanceof SeparationError ? { message: e.message, detail: e.detail } : { message: "Unexpected error while processing.", detail: String(e) };
-        setError(err);
-        setProgress({ stage: "error", fraction: 0, message: err.message });
+        return { status: "cancelled", partial, backend };
       }
-      return null;
+      const err = e instanceof SeparationError ? { message: e.message, detail: e.detail } : { message: "Unexpected error while processing.", detail: String(e) };
+      setError(err);
+      setProgress({ stage: "error", fraction: 0, message: err.message });
+      return { status: "failed", partial, backend };
     } finally {
       if (current()) running.current = false;
     }
@@ -74,8 +89,17 @@ export function useAudioProcessing() {
     setProgress(IDLE);
     setError(null);
   }, []);
+  /**
+   * Clears a finished run's status and error (back to idle) without touching a running job:
+   * used when the user changes the selection or the result is applied from cached stems.
+   */
+  const clearStatus = useCallback(() => {
+    if (running.current) return;
+    setProgress((p) => (TERMINAL.includes(p.stage) ? IDLE : p));
+    setError(null);
+  }, []);
 
-  return { progress, error, run, cancel, userCancel, reset, hiddenDuringRun };
+  return { progress, error, run, cancel, userCancel, reset, clearStatus, hiddenDuringRun };
 }
 
 export function formatDuration(sec: number): string {
