@@ -11,8 +11,8 @@ export type WorkerRequest = {
 
 export type WorkerResponse =
   | { type: "progress"; jobId: number; progress: ProcessingProgress }
-  | { type: "result"; jobId: number; drums: Float32Array[]; backend: Backend; elapsedSec: number }
-  | { type: "error"; jobId: number; code: SeparationErrorCode; message: string; detail?: string };
+  | { type: "result"; jobId: number; drums: Float32Array[]; backend: Backend; elapsedSec: number; gpuFailed: boolean }
+  | { type: "error"; jobId: number; code: SeparationErrorCode; message: string; detail?: string; gpuFailed: boolean };
 
 export type SeparationErrorCode =
   | "model-load"

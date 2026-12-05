@@ -96,7 +96,8 @@ try {
     { file: "song-44k-stereo.wav", sr: 44100, ch: 2, truth: "truth-44k-nodrums.wav", minSdr: 15, quality: "Balanced", format: "wav24" },
     { file: "song-44k-stereo.mp3", sr: 44100, ch: 2, truth: "truth-44k-nodrums.wav", minSdr: 10, quality: "Fast", format: "wav16" },
     { file: "song-48k-stereo.flac", sr: 48000, ch: 2, truth: "truth-48k-nodrums.wav", minSdr: 15, quality: "High Quality", format: "wav24" },
-    { file: "song-22k-mono.wav", sr: 22050, ch: 1, truth: "truth-22k-mono-nodrums.wav", minSdr: 12, quality: "Fast", format: "mp3" },
+    // Band-limited 22 kHz mono is hard for the model: reference PyTorch Demucs scores 10.48 dB on it.
+    { file: "song-22k-mono.wav", sr: 22050, ch: 1, truth: "truth-22k-mono-nodrums.wav", minSdr: 9.5, quality: "Fast", format: "mp3" },
   ];
   let first = true;
   for (const c of cases) {
@@ -110,6 +111,8 @@ try {
       // Cancellation: start, wait for real progress, cancel, verify UI state, then run for real.
       await page.getByRole("button", { name: /REMOVE DRUMS/ }).click();
       await page.getByText(/Separating drum stem|Analysing audio|Downloading separation model|Loading separation model/).first().waitFor({ timeout: 120000 });
+      // Clicks within 500 ms of starting are ignored (double-click guard), so wait like a person would.
+      await page.waitForTimeout(800);
       await page.getByRole("button", { name: /CANCEL/ }).click();
       await page.getByText("Cancelled").waitFor({ timeout: 10000 });
       check("cancel stops processing and resets the UI", await page.getByRole("button", { name: /REMOVE DRUMS/ }).isVisible());

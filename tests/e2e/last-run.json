@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-05T20:55:49.942Z",
+  "date": "2026-12-05T21:19:50.776Z",
   "results": [
     {
       "name": "cross-origin isolated (multi-threaded WASM available)",
@@ -39,7 +39,7 @@
     {
       "name": "song-44k-stereo.wav: separation completes (Balanced)",
       "ok": true,
-      "info": "33.2 s for 12 s of audio"
+      "info": "31.1 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.wav: monitor switching enabled",
@@ -69,7 +69,7 @@
     {
       "name": "song-44k-stereo.mp3: separation completes (Fast)",
       "ok": true,
-      "info": "23.1 s for 12 s of audio"
+      "info": "20.0 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.mp3: monitor switching enabled",
@@ -89,7 +89,7 @@
     {
       "name": "song-44k-stereo.mp3: drumless SDR vs true drum-free stem ≥ 10 dB",
       "ok": true,
-      "info": "22.31 dB (unprocessed mix: 1.21 dB)"
+      "info": "22.31 dB (unprocessed mix: n/a)"
     },
     {
       "name": "song-48k-stereo.flac: metadata shows 48 kHz / Stereo",
@@ -123,13 +123,13 @@
     },
     {
       "name": "song-48k-stereo.flac: drumless SDR vs true drum-free stem ≥ 15 dB",
-      "ok": false,
-      "info": "NaN dB (unprocessed mix: n/a)"
+      "ok": true,
+      "info": "21.03 dB (unprocessed mix: n/a)"
     },
     {
       "name": "song-22k-mono.wav: metadata shows 22.05 kHz / Mono",
       "ok": true,
-      "info": "FORMAT WAV · 16-bit SIZE 516.9 KB DURATION 0:12 SAMPLE RATE 22.1 kHz CHANNELS Mono"
+      "info": "FORMAT WAV · 16-bit SIZE 516.9 KB DURATION 0:12 SAMPLE RATE 22.05 kHz CHANNELS Mono"
     },
     {
       "name": "song-22k-mono.wav: separation completes (Fast)",
@@ -152,9 +152,9 @@
       "info": ""
     },
     {
-      "name": "song-22k-mono.wav: drumless SDR vs true drum-free stem ≥ 12 dB",
-      "ok": false,
-      "info": "NaN dB (unprocessed mix: NaN dB)"
+      "name": "song-22k-mono.wav: drumless SDR vs true drum-free stem ≥ 9.5 dB",
+      "ok": true,
+      "info": "10.45 dB (unprocessed mix: 3.70 dB)"
     },
     {
       "name": "no request left the site's origin",

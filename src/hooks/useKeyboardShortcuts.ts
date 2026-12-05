@@ -9,13 +9,14 @@ export function useKeyboardShortcuts() {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      if (t && (t.closest("input, textarea, select, [contenteditable=true], [role=slider], [role=listbox], [role=menu], [role=combobox]"))) return;
+      if (t && (t.closest("input, textarea, select, [contenteditable=true], [role=slider]:not([data-waveform]), [role=listbox], [role=menu], [role=combobox]"))) return;
       const engine = s.player.engine;
       if (!engine || !s.audio) return;
       const onButton = t?.closest("button, [role=button], a");
       switch (e.key) {
         case " ":
           if (onButton) return; // let Space activate the focused button
+          if (e.repeat) { e.preventDefault(); return; }
           e.preventDefault();
           engine.toggle();
           break;

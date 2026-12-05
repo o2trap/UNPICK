@@ -23,6 +23,8 @@ export class SeparationEngine {
   private worker: Worker | null = null;
   private jobId = 0;
   private reject: ((e: Error) => void) | null = null;
+  /** Survives worker restarts: once WebGPU failed on this device, later jobs use the CPU. */
+  private gpuFailed = false;
 
   private ensureWorker(): Worker {
     if (!this.worker) {
@@ -52,13 +54,14 @@ export class SeparationEngine {
       const onMessage = (ev: MessageEvent<WorkerResponse>) => {
         const m = ev.data;
         if (m.jobId !== jobId) return;
+        if (m.type !== "progress" && m.gpuFailed) this.gpuFailed = true;
         if (m.type === "progress") onProgress(m.progress);
         else if (m.type === "result") {
           done();
           resolve({ drums: m.drums, backend: m.backend, elapsedSec: m.elapsedSec });
         } else if (m.type === "error") {
           done();
-          if (m.code === "out-of-memory") this.dispose();
+          if (m.code === "out-of-memory" || m.code === "runtime-init") this.dispose(); // start clean next time
           reject(new SeparationError(m.code, m.message, m.detail));
         }
       };
@@ -69,7 +72,8 @@ export class SeparationEngine {
       };
       worker.addEventListener("message", onMessage);
       worker.addEventListener("error", onError);
-      const req: WorkerRequest = { type: "separate", jobId, sampleRate, channels: copies, options };
+      const opts: SeparationOptions = this.gpuFailed ? { ...options, backend: "wasm" } : options;
+      const req: WorkerRequest = { type: "separate", jobId, sampleRate, channels: copies, options: opts };
       worker.postMessage(req, copies.map((c) => c.buffer));
     });
   }

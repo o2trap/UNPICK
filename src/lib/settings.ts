@@ -4,7 +4,8 @@ import type { ExportFormat, Mp3Bitrate } from "@/types/audio";
 
 export interface Preferences {
   quality: QualityMode;
-  backend: "auto" | "webgpu" | "wasm";
+  /** "auto": WebGPU when available (falling back to CPU on failure); "wasm": CPU only. */
+  backend: "auto" | "wasm";
   exportFormat: ExportFormat;
   mp3Bitrate: Mp3Bitrate;
 }
@@ -22,7 +23,13 @@ export function loadPreferences(): Preferences {
   if (typeof localStorage === "undefined") return DEFAULT_PREFERENCES;
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? { ...DEFAULT_PREFERENCES, ...(JSON.parse(raw) as Partial<Preferences>) } : DEFAULT_PREFERENCES;
+    if (!raw) return DEFAULT_PREFERENCES;
+    const p = { ...DEFAULT_PREFERENCES, ...(JSON.parse(raw) as Partial<Preferences>) };
+    if (p.backend !== "wasm") p.backend = "auto";
+    if (!["fast", "balanced", "high"].includes(p.quality)) p.quality = DEFAULT_PREFERENCES.quality;
+    if (!["wav16", "wav24", "mp3"].includes(p.exportFormat)) p.exportFormat = DEFAULT_PREFERENCES.exportFormat;
+    if (![128, 192, 256, 320].includes(p.mp3Bitrate)) p.mp3Bitrate = DEFAULT_PREFERENCES.mp3Bitrate;
+    return p;
   } catch {
     return DEFAULT_PREFERENCES;
   }

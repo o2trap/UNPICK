@@ -12,6 +12,8 @@ export function useAudioProcessing() {
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
   const [hiddenDuringRun, setHiddenDuringRun] = useState(false);
   const running = useRef(false);
+  const runId = useRef(0);
+  const startedAt = useRef(0);
 
   useEffect(() => {
     const onVis = () => {
@@ -31,15 +33,20 @@ export function useAudioProcessing() {
 
   const run = useCallback(async (pcm: PcmAudio, options: SeparationOptions): Promise<SeparationResult | null> => {
     engine.current ??= new SeparationEngine();
+    const id = ++runId.current;
+    const current = () => id === runId.current;
+    startedAt.current = performance.now();
     setError(null);
     setHiddenDuringRun(false);
     running.current = true;
     setProgress({ stage: "loading-audio", fraction: 0, message: "Loading audio" });
     try {
-      const result = await engine.current.separate(pcm.channels, pcm.sampleRate, options, setProgress);
+      const result = await engine.current.separate(pcm.channels, pcm.sampleRate, options, (p) => current() && setProgress(p));
+      if (!current()) return null;
       setProgress({ stage: "complete", fraction: 1, message: `Complete in ${formatDuration(result.elapsedSec)}`, backend: result.backend });
       return result;
     } catch (e) {
+      if (!current()) return null; // superseded (e.g. a new song was imported)
       if (e instanceof SeparationError && e.code === "cancelled") {
         setProgress({ stage: "cancelled", fraction: 0, message: "Cancelled" });
       } else {
@@ -49,17 +56,26 @@ export function useAudioProcessing() {
       }
       return null;
     } finally {
-      running.current = false;
+      if (current()) running.current = false;
     }
   }, []);
 
-  const cancel = useCallback(() => engine.current?.cancel(), []);
+  const cancel = useCallback(() => {
+    running.current = false;
+    engine.current?.cancel();
+  }, []);
+  /** Cancel, ignoring accidental double-clicks right after starting. */
+  const userCancel = useCallback(() => {
+    if (performance.now() - startedAt.current < 500) return;
+    cancel();
+  }, [cancel]);
   const reset = useCallback(() => {
+    runId.current++;
     setProgress(IDLE);
     setError(null);
   }, []);
 
-  return { progress, error, run, cancel, reset, hiddenDuringRun };
+  return { progress, error, run, cancel, userCancel, reset, hiddenDuringRun };
 }
 
 export function formatDuration(sec: number): string {

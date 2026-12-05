@@ -1,0 +1,8 @@
+# Model conversion / validation toolchain (offline, never used by the deployed app)
+torch>=2.4
+demucs>=4.0.1  # validated with 4.1.0 + torch 2.15
+onnx>=1.16
+onnxruntime>=1.18
+onnxscript
+soundfile
+numpy

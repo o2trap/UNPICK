@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { CheckCircle2, Download, Loader2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelHeader } from "@/components/ui/panel";
@@ -10,7 +10,7 @@ import { estimateSize, mp3OutputRate } from "@/lib/audio/audio-encoder";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
 import type { ExportFormat, Mp3Bitrate } from "@/types/audio";
 import type { RenderSource } from "@/lib/audio/audio-reconstruction";
-import type { ExportRequest, ExportResponse } from "@/workers/export.worker";
+import type { ExportRequest } from "@/workers/export.worker";
 
 const SOURCES: { id: RenderSource; label: string; suffix: string }[] = [
   { id: "drumless", label: "Drumless track", suffix: "drumless" },
@@ -20,10 +20,7 @@ const SOURCES: { id: RenderSource; label: string; suffix: string }[] = [
 export function ExportPanel() {
   const s = useStudio();
   const [source, setSource] = useState<RenderSource>("drumless");
-  const [busy, setBusy] = useState<{ fraction: number; message: string } | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const worker = useRef<Worker | null>(null);
-  useEffect(() => () => worker.current?.terminate(), []);
+  const { busy, result } = s.exporter.status;
   if (!s.audio || !s.stem) return null;
 
   const { info, pcm } = s.audio;
@@ -34,40 +31,6 @@ export function ExportPanel() {
   const fileName = `${info.baseName}-${suffix}.${fmt === "mp3" ? "mp3" : "wav"}`;
 
   const doExport = () => {
-    setResult(null);
-    setBusy({ fraction: 0, message: "Starting export" });
-    worker.current?.terminate();
-    const w = new Worker(new URL("../../workers/export.worker.ts", import.meta.url), { type: "module" });
-    worker.current = w;
-    w.onmessage = (ev: MessageEvent<ExportResponse>) => {
-      const m = ev.data;
-      if (m.type === "progress") setBusy({ fraction: m.fraction, message: m.message });
-      else if (m.type === "done") {
-        const url = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.mime }));
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        setBusy(null);
-        setResult({ ok: true, message: `Saved ${fileName} (${formatBytes(m.bytes.byteLength)})${m.peakLimited ? " · level reduced to avoid clipping" : ""}` });
-        w.terminate();
-        worker.current = null;
-      } else {
-        setBusy(null);
-        setResult({ ok: false, message: m.message });
-        w.terminate();
-        worker.current = null;
-      }
-    };
-    w.onerror = () => {
-      setBusy(null);
-      setResult({ ok: false, message: "Export failed — the browser may have run out of memory. Try MP3 or close other tabs." });
-      w.terminate();
-      worker.current = null;
-    };
     const req: ExportRequest = {
       original: pcm.channels,
       drums: s.stem!.drums,
@@ -76,7 +39,7 @@ export function ExportPanel() {
       format: fmt,
       bitrate: s.prefs.mp3Bitrate,
     };
-    w.postMessage(req); // structured clone: the studio keeps its own copies
+    s.exporter.start(req, fileName);
   };
 
   return (
@@ -115,7 +78,8 @@ export function ExportPanel() {
           </div>
           <p className="font-mono text-xs text-muted-foreground tabular sm:col-span-3">
             {fileName} · ≈ {formatBytes(size)} · {(outRate / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} kHz
-            {fmt === "mp3" && outRate !== info.sampleRate && " (MP3 maximum)"}
+            {fmt === "mp3" && outRate < info.sampleRate && " (MP3 maximum)"}
+            {fmt === "mp3" && outRate > info.sampleRate && " (resampled for MP3)"}
             {fmt !== "mp3" && " (original rate)"}
           </p>
         </div>

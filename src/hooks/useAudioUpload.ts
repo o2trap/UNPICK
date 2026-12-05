@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { importAudioFile } from "@/lib/audio/audio-decoder";
 import { AudioImportError } from "@/lib/audio/file-validation";
 import type { ImportedAudio } from "@/types/audio";
@@ -8,14 +8,21 @@ export type ImportStatus = { state: "idle" } | { state: "reading"; message: stri
 
 export function useAudioUpload(onImported: (a: ImportedAudio) => void) {
   const [status, setStatus] = useState<ImportStatus>({ state: "idle" });
+  // Each import (and each reset) bumps the token, so a superseded decode never applies its result.
+  const token = useRef(0);
   const importFile = useCallback(
     async (file: File) => {
+      const t = ++token.current;
       setStatus({ state: "reading", message: "Reading file", fileName: file.name });
       try {
-        const audio = await importAudioFile(file, (m) => setStatus({ state: "reading", message: m, fileName: file.name }));
+        const audio = await importAudioFile(file, (m) => {
+          if (t === token.current) setStatus({ state: "reading", message: m, fileName: file.name });
+        });
+        if (t !== token.current) return;
         onImported(audio);
         setStatus({ state: "ready" });
       } catch (e) {
+        if (t !== token.current) return;
         const message =
           e instanceof AudioImportError
             ? e.message
@@ -27,5 +34,9 @@ export function useAudioUpload(onImported: (a: ImportedAudio) => void) {
     },
     [onImported],
   );
-  return { status, importFile, reset: () => setStatus({ state: "idle" }) };
+  const reset = useCallback(() => {
+    token.current++;
+    setStatus({ state: "idle" });
+  }, []);
+  return { status, importFile, reset };
 }

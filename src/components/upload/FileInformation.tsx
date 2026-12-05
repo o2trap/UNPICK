@@ -12,7 +12,7 @@ export function FileInformation() {
     ["Size", formatBytes(i.sizeBytes)],
     ["Duration", formatTime(i.durationSec)],
     ["Sample rate", `${(i.sampleRate / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} kHz`],
-    ["Channels", i.channelCount === 1 ? "Mono" : i.channelCount === 2 ? "Stereo" : `${i.channelCount} channels`],
+    ["Channels", i.channelCount === 1 ? "Mono" : i.sourceChannelCount > 2 ? `${i.sourceChannelCount} ch → Stereo` : "Stereo"],
   ];
   return (
     <div className="flex flex-col gap-3 px-4 py-3 sm:px-5">

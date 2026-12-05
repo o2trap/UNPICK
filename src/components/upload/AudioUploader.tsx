@@ -41,8 +41,15 @@ export function AudioUploader({ compact = false }: { compact?: boolean }) {
         {hidden}
         <Button variant="outline" size="sm" onClick={() => input.current?.click()} disabled={busy} className="min-h-9">
           {busy ? <Loader2 className="animate-spin" /> : <Upload />}
-          Replace song
+          <span className="hidden sm:inline">{busy && upload.status.state === "reading" ? `${upload.status.message}…` : "Replace song"}</span>
         </Button>
+        {upload.status.state === "error" && (
+          <div role="alert" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-lg items-start gap-2.5 rounded-lg border border-destructive/40 bg-popover px-3.5 py-3 text-sm text-destructive shadow-lg">
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span className="flex-1">{upload.status.message} The current song is still loaded.</span>
+            <button type="button" onClick={upload.reset} className="cursor-pointer text-xs underline underline-offset-4">Dismiss</button>
+          </div>
+        )}
       </>
     );
   }

@@ -9,6 +9,7 @@ import type { Backend } from "@/types/separation";
 import { useAudioUpload } from "@/hooks/useAudioUpload";
 import { useAudioProcessing } from "@/hooks/useAudioProcessing";
 import { useAudioPlayer } from "@/hooks/useAudioPlayer";
+import { useExport } from "@/hooks/useExport";
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type Preferences } from "@/lib/settings";
 import { DEFAULT_RENDER, type RenderSettings } from "@/lib/audio/audio-reconstruction";
 import { detectCapabilities, type DeviceCapabilities } from "@/lib/device";
@@ -35,8 +36,11 @@ function useStudioState() {
 
   const player = useAudioPlayer();
   const processing = useAudioProcessing();
+  const exporter = useExport();
 
   useEffect(() => {
+    // localStorage is client-only, so preferences load after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPrefsState(loadPreferences());
     detectCapabilities().then(setCaps).catch(() => {});
   }, []);
@@ -45,13 +49,14 @@ function useStudioState() {
     (a: ImportedAudio) => {
       processing.cancel();
       processing.reset();
+      exporter.abort();
       setStem(null);
       setAudio(a);
       setModeState("original");
       setLoopRegionState(null);
-      player.engine?.load(a.pcm);
+      player.engine?.load(a.pcm); // load() clears the loop region and keeps the loop flag
     },
-    [player.engine, processing],
+    [player.engine, processing, exporter],
   );
   const upload = useAudioUpload(onImported);
 
@@ -78,23 +83,26 @@ function useStudioState() {
     const quality = prefs.quality;
     const result = await processing.run(audio.pcm, { quality, backend: prefs.backend });
     if (result) {
+      // A running export keeps its own copy of the previous stem and finishes normally.
       setStem({ ...result, quality });
-      player.engine?.setReduction(render.drumReduction);
       player.engine?.setDrums(result.drums, audio.pcm.sampleRate);
       player.engine?.setMode("drumless");
       setModeState("drumless");
     }
-  }, [audio, prefs.quality, prefs.backend, processing, player.engine, render.drumReduction]);
+  }, [audio, prefs.quality, prefs.backend, processing, player.engine]);
 
   const clear = useCallback(() => {
     processing.cancel();
     processing.reset();
+    exporter.abort();
     player.engine?.stop();
     setStem(null);
     setAudio(null);
     setLoopRegionState(null);
+    setLoopState(false);
+    player.engine?.setLoop(false, null);
     upload.reset();
-  }, [processing, player.engine, upload]);
+  }, [processing, player.engine, upload, exporter]);
 
   const setMode = useCallback((m: MonitorMode) => {
     player.engine?.setMode(m);
@@ -111,7 +119,7 @@ function useStudioState() {
 
   return {
     audio, stem, prefs, setPrefs, render, setRender, caps,
-    upload, processing, player, removeDrums, clear,
+    upload, processing, player, exporter, removeDrums, clear,
     mode, setMode, volume, setVolume, muted, setMuted, loop, setLoop, loopRegion, setLoopRegion,
   };
 }

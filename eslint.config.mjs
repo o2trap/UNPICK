@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Generated runtime assets copied from node_modules.
+    "public/ort/**",
+    "public/encoders/**",
+    "tests/e2e/.output/**",
   ]),
 ]);
 

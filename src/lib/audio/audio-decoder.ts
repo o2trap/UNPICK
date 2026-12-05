@@ -5,9 +5,7 @@
 import type { ImportedAudio, PcmAudio } from "@/types/audio";
 import { AudioImportError, baseName, validateFile } from "./file-validation";
 import { parseHeader } from "./audio-metadata";
-import { computePeaks } from "./audio-buffer-utils";
-
-const HEAD_BYTES = 64 * 1024;
+import { computePeaks, downmixToStereo } from "./audio-buffer-utils";
 
 export async function importAudioFile(file: File, onStatus?: (s: string) => void): Promise<ImportedAudio> {
   onStatus?.("Reading file");
@@ -17,11 +15,15 @@ export async function importAudioFile(file: File, onStatus?: (s: string) => void
   } catch {
     throw new AudioImportError("The file could not be read from your device.", "corrupt");
   }
-  const head = new Uint8Array(bytes, 0, Math.min(HEAD_BYTES, bytes.byteLength));
-  const format = validateFile(file.name, file.size, head);
-  const header = parseHeader(format, head);
+  // The whole file is already in memory, so header parsing sees past large ID3 tags (cover art).
+  const all = new Uint8Array(bytes);
+  const format = validateFile(file.name, file.size, all);
+  const header = parseHeader(format, all);
   onStatus?.("Decoding audio");
-  const pcm = await decodeBytes(bytes, header.sampleRate);
+  const decoded = await decodeBytes(bytes, header.sampleRate);
+  const sourceChannels = decoded.channels.length;
+  // Surround files are folded to stereo (ITU-R BS.775) so every output channel is drum-processed.
+  const pcm = sourceChannels > 2 ? { sampleRate: decoded.sampleRate, channels: downmixToStereo(decoded.channels) } : decoded;
   const n = pcm.channels[0]?.length ?? 0;
   if (n === 0) throw new AudioImportError("This file contains no audio.", "empty");
   return {
@@ -33,6 +35,7 @@ export async function importAudioFile(file: File, onStatus?: (s: string) => void
       durationSec: n / pcm.sampleRate,
       sampleRate: pcm.sampleRate,
       channelCount: pcm.channels.length,
+      sourceChannelCount: sourceChannels,
       bitDepth: header.bitDepth,
     },
     pcm,

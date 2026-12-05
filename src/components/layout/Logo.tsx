@@ -5,7 +5,8 @@ export function LogoMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 32 32" aria-hidden="true" className={cn("size-7", className)}>
       <defs>
-        <linearGradient id="dl-g" x1="0" x2="1" y1="0" y2="1">
+        {/* userSpaceOnUse: vertical lines have a zero-width bounding box */}
+        <linearGradient id="dl-g" gradientUnits="userSpaceOnUse" x1="6" y1="8" x2="26" y2="24">
           <stop offset="0" stopColor="#a78bfa" />
           <stop offset="1" stopColor="#60a5fa" />
         </linearGradient>

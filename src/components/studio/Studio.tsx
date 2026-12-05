@@ -1,4 +1,5 @@
 "use client";
+import { useEffect } from "react";
 import { ShieldCheck, Cpu, AudioLines } from "lucide-react";
 import { useStudio } from "./StudioProvider";
 import { AudioUploader } from "@/components/upload/AudioUploader";
@@ -10,14 +11,16 @@ import { ExportPanel } from "@/components/export/ExportPanel";
 export const PRIVACY_STATEMENT = "Your music never leaves your device. All drum removal and audio processing happens locally in your browser.";
 
 export function Studio() {
-  const { audio } = useStudio();
+  const { audio, player } = useStudio();
+  // Don't keep playing audio with no visible controls after navigating away.
+  useEffect(() => () => player.engine?.pause(), [player.engine]);
   if (!audio) {
     return (
       <div className="mx-auto max-w-6xl px-4 pb-8 pt-10 sm:px-6 sm:pt-16">
         <div className="mx-auto max-w-3xl text-center">
           <p className="mb-4 text-xs font-semibold uppercase tracking-[0.2em] text-violet-soft">AI drum removal for drummers</p>
           <h1 className="text-balance text-4xl font-semibold tracking-tight text-foreground sm:text-5xl">
-            Take the drums out. <span className="bg-gradient-to-r from-violet-soft to-blue-soft bg-clip-text text-transparent">You play them.</span>
+            Take the drums out.<br className="hidden sm:block" /> <span className="bg-gradient-to-r from-violet-soft to-blue-soft bg-clip-text text-transparent">You play them.</span>
           </h1>
           <p className="mx-auto mt-4 max-w-xl text-pretty text-base leading-relaxed text-muted-foreground">
             Drop in any song. DRUMLESS separates the drum kit from the mix with a state-of-the-art AI model running on your own hardware, so you can play along to the rest of the band.

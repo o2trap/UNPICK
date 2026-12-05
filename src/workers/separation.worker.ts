@@ -20,6 +20,8 @@ const model = DEFAULT_MODEL;
 let ortPromise: Promise<typeof Ort> | null = null;
 let modelBytes: Uint8Array | null = null;
 let session: { s: Ort.InferenceSession; backend: Backend } | null = null;
+/** Set when WebGPU inference failed on this device; later jobs go straight to the CPU. */
+let gpuFailed = false;
 
 function loadOrt(): Promise<typeof Ort> {
   // ONNX Runtime Web is served as a static file (copied from node_modules at build time) and
@@ -29,6 +31,9 @@ function loadOrt(): Promise<typeof Ort> {
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
     ort.env.logLevel = "error";
     return ort;
+  }).catch((e: unknown) => {
+    ortPromise = null; // allow a retry instead of caching the failure
+    throw Object.assign(new Error("runtime-init"), { cause: e });
   });
   return ortPromise;
 }
@@ -48,7 +53,7 @@ async function webgpuUsable(): Promise<boolean> {
 }
 
 async function getSession(ort: typeof Ort, preferred: "auto" | Backend): Promise<{ s: Ort.InferenceSession; backend: Backend }> {
-  const wantGpu = preferred !== "wasm" && (await webgpuUsable());
+  const wantGpu = preferred !== "wasm" && !gpuFailed && (await webgpuUsable());
   if (session && (session.backend === "webgpu") === wantGpu) return session;
   if (session) {
     await session.s.release().catch(() => {});
@@ -66,6 +71,7 @@ async function getSession(ort: typeof Ort, preferred: "auto" | Backend): Promise
       return session;
     } catch (e) {
       lastErr = e;
+      if (backend === "webgpu") gpuFailed = true; // don't retry the GPU on later jobs
     }
   }
   throw Object.assign(new Error("runtime-init"), { cause: lastErr });
@@ -78,7 +84,7 @@ function classify(e: unknown): { code: SeparationErrorCode; message: string; det
   if (e instanceof RangeError || text.includes("out of memory") || text.includes("memory access out of bounds") || text.includes("allocation failed") || text.includes("bad_alloc"))
     return { code: "out-of-memory", message: "Your device ran out of memory while processing. Close other tabs, try a shorter song, or choose the Fast mode.", detail };
   if (e instanceof Error && e.message === "runtime-init")
-    return { code: "runtime-init", message: "The AI engine could not start in this browser (WebGPU and WebAssembly both failed). Try an up-to-date Chrome, Edge, Firefox or Safari.", detail };
+    return { code: "runtime-init", message: "The AI engine could not start in this browser (it failed to load, or neither WebGPU nor WebAssembly is usable). Check your connection and try again, or use an up-to-date Chrome, Edge, Firefox or Safari.", detail };
   return { code: "inference", message: "Something went wrong while separating the drums. Please try again.", detail };
 }
 
@@ -110,8 +116,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       });
     }
     progress({ stage: "analysing", fraction: W.prep + W.model, message: "Starting AI engine" });
-    const { s, backend } = await getSession(ort, req.options.backend);
-    const infer = createSegmentRunner(ort, s, model);
+    let { s, backend } = await getSession(ort, req.options.backend);
 
     const preset = QUALITY_PRESETS[req.options.quality];
     const opts = {
@@ -121,22 +126,36 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       maxShift: Math.round(MAX_SHIFT_SEC * model.sampleRate),
     };
     const total = countSegments(at44[0].length, opts);
-    progress({ stage: "analysing", fraction: W.prep + W.model, message: "Analysing audio", segment: { done: 0, total }, backend });
-    const sepStart = performance.now();
-    const drums44 = await extractDrums(at44, infer, {
-      ...opts,
-      onSegment: (done, tot) => {
-        const elapsed = (performance.now() - sepStart) / 1000;
-        progress({
-          stage: "separating",
-          fraction: W.prep + W.model + W.sep * (done / tot),
-          message: `Separating drum stem · segment ${done} of ${tot}`,
-          etaSec: done >= 1 ? (elapsed / done) * (tot - done) : undefined,
-          segment: { done, total: tot },
-          backend,
-        });
-      },
-    });
+    const separate = (note = "") => {
+      progress({ stage: "analysing", fraction: W.prep + W.model, message: `Analysing audio${note}`, segment: { done: 0, total }, backend });
+      const sepStart = performance.now();
+      return extractDrums(at44, createSegmentRunner(ort, s, model), {
+        ...opts,
+        onSegment: (done, tot) => {
+          const elapsed = (performance.now() - sepStart) / 1000;
+          progress({
+            stage: "separating",
+            fraction: W.prep + W.model + W.sep * (done / tot),
+            message: `Separating drum stem · segment ${done} of ${tot}${note}`,
+            etaSec: done >= 1 ? (elapsed / done) * (tot - done) : undefined,
+            segment: { done, total: tot },
+            backend,
+          });
+        },
+      });
+    };
+    let drums44: Float32Array[];
+    try {
+      drums44 = await separate();
+    } catch (e) {
+      if (backend !== "webgpu" || classify(e).code === "out-of-memory") throw e;
+      // GPU driver/runtime failure: retry the whole job on the CPU.
+      gpuFailed = true;
+      await s.release().catch(() => {});
+      session = null;
+      ({ s, backend } = await getSession(ort, "wasm"));
+      drums44 = await separate(" · GPU failed, using CPU");
+    }
 
     progress({ stage: "reconstructing", fraction: W.prep + W.model + W.sep, message: "Reconstructing drumless audio", backend });
     let drums = req.sampleRate === model.sampleRate ? drums44 : resample(drums44, model.sampleRate, req.sampleRate);
@@ -151,9 +170,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       drums = native.map((_, c) => (c < 2 ? drums[c] : new Float32Array(n)));
     }
     progress({ stage: "finalising", fraction: 0.99, message: "Finalising output", backend });
-    post({ type: "result", jobId, drums, backend, elapsedSec: (performance.now() - t0) / 1000 }, drums.map((d) => d.buffer));
+    post({ type: "result", jobId, drums, backend, elapsedSec: (performance.now() - t0) / 1000, gpuFailed }, drums.map((d) => d.buffer));
   } catch (e) {
-    post({ type: "error", jobId, ...classify(e) });
+    post({ type: "error", jobId, ...classify(e), gpuFailed });
   }
 };
 

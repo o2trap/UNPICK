@@ -108,6 +108,7 @@ export function Waveform({ peaks, ghostPeaks, position, duration, onSeek, loopRe
       <div
         ref={wrap}
         role="slider"
+        data-waveform=""
         tabIndex={0}
         aria-label={`${label} — playback position. Shift-drag to set a loop region.`}
         aria-valuemin={0}
@@ -123,6 +124,7 @@ export function Waveform({ peaks, ghostPeaks, position, duration, onSeek, loopRe
           else if (e.key === "End") { e.preventDefault(); onSeek(duration); }
         }}
         onPointerDown={(e) => {
+          if (e.button !== 0) return;
           (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
           const t = timeAt(e.clientX);
           if (e.shiftKey && onLoopRegion) {
@@ -137,6 +139,7 @@ export function Waveform({ peaks, ghostPeaks, position, duration, onSeek, loopRe
           const t = timeAt(e.clientX);
           setHover(t);
           if (!drag.current) return;
+          if (e.buttons === 0) { drag.current = null; setSelecting(null); return; }
           if (drag.current.mode === "seek") onSeek(t);
           else setSelecting([Math.min(drag.current.start, t), Math.max(drag.current.start, t)]);
         }}
@@ -148,6 +151,8 @@ export function Waveform({ peaks, ghostPeaks, position, duration, onSeek, loopRe
           setSelecting(null);
         }}
         onPointerLeave={() => setHover(null)}
+        onPointerCancel={() => { drag.current = null; setSelecting(null); }}
+        onLostPointerCapture={() => { if (drag.current?.mode === "seek") drag.current = null; }}
       >
         <canvas ref={canvas} className="absolute inset-0 size-full" aria-hidden="true" />
         {region && (

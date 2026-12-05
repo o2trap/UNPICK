@@ -15,6 +15,8 @@ export interface AudioFileInfo {
   durationSec: number;
   sampleRate: number;
   channelCount: number;
+  /** Channels in the file itself (surround files are downmixed to stereo on import). */
+  sourceChannelCount: number;
   /** Bit depth if the container declares one (WAV/FLAC). */
   bitDepth?: number;
 }

@@ -49,6 +49,8 @@ export function SettingsView() {
     setCache(await cachedModelBytes());
     setQuota(await storageEstimate());
   }, []);
+  // Reads browser storage, which only exists on the client.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void refresh(); }, [refresh]);
 
   return (
@@ -63,8 +65,8 @@ export function SettingsView() {
         <PanelHeader title="Processing" icon={<Cpu />} />
         <div className="space-y-6 p-5">
           <Choice label="Compute backend" value={prefs.backend} onChange={(v) => setPrefs({ backend: v })}
-            options={[{ id: "auto", label: "Auto" }, { id: "webgpu", label: "Prefer GPU (WebGPU)" }, { id: "wasm", label: "CPU only (WebAssembly)" }]}
-            describe={caps && !caps.webgpu ? "WebGPU isn't available in this browser, so DRUMLESS will use the CPU. If the GPU path ever fails, it falls back to the CPU automatically." : "Auto uses WebGPU when your browser provides a GPU adapter and falls back to the CPU otherwise (or if the GPU path fails)."} />
+            options={[{ id: "auto", label: "Auto (GPU when available)" }, { id: "wasm", label: "CPU only (WebAssembly)" }]}
+            describe={caps && !caps.webgpu ? "WebGPU isn't available in this browser, so DRUMLESS will use the CPU. If the GPU path ever fails, it falls back to the CPU automatically." : "Auto runs the model on your GPU via WebGPU and switches to the CPU automatically if the GPU path fails. Choose CPU only if GPU processing is unstable on your machine."} />
           <Choice label="Default quality" value={prefs.quality} onChange={(v) => setPrefs({ quality: v as QualityMode })}
             options={(Object.keys(QUALITY_PRESETS) as QualityMode[]).map((q) => ({ id: q, label: QUALITY_PRESETS[q].label }))}
             describe={QUALITY_PRESETS[prefs.quality].description} />

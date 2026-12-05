@@ -45,9 +45,12 @@ export function encodeWav(channels: Float32Array[], sampleRate: number, bitDepth
 
 export const MP3_RATES = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000] as const;
 
-/** MP3 supports at most 48 kHz; higher rates are resampled to 48 kHz (or 44.1 kHz family). */
+/**
+ * MPEG-1 Layer III (32/44.1/48 kHz) is the only MP3 flavour that allows 128–320 kbps, so other
+ * rates are resampled: up to 44.1/48 kHz below 32 kHz (MPEG-2 caps at 160 kbps), down above 48 kHz.
+ */
 export function mp3OutputRate(sampleRate: number): (typeof MP3_RATES)[number] {
-  if ((MP3_RATES as readonly number[]).includes(sampleRate)) return sampleRate as (typeof MP3_RATES)[number];
+  if (sampleRate === 32000 || sampleRate === 44100 || sampleRate === 48000) return sampleRate;
   if (sampleRate % 11025 === 0) return 44100;
   return 48000;
 }

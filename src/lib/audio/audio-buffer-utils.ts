@@ -80,3 +80,30 @@ export function computeMixPeaks(original: Float32Array[], stem: Float32Array[], 
   }
   return peaks;
 }
+
+/**
+ * ITU-R BS.775 downmix of a multichannel layout (WAV/FLAC channel order) to stereo,
+ * scaled so the result cannot clip harder than the loudest input channel group.
+ */
+export function downmixToStereo(ch: Float32Array[]): Float32Array[] {
+  if (ch.length <= 2) return ch;
+  const n = ch[0].length;
+  const L = new Float32Array(n), R = new Float32Array(n);
+  // Layout by channel count: 3 = L R C; 4 = L R Ls Rs; 5 = L R C Ls Rs; 6+ = L R C LFE Ls Rs + extras.
+  // The LFE channel is omitted, as BS.775 recommends.
+  const k = ch.length;
+  const c = k === 4 ? undefined : ch[2];
+  const ls = k === 4 ? ch[2] : k === 5 ? ch[3] : ch[4];
+  const rs = k === 4 ? ch[3] : k === 5 ? ch[4] : ch[5];
+  const extra = ch.slice(6);
+  const g = 1 / (1 + Math.SQRT1_2 * (c ? 1 : 0) + Math.SQRT1_2 * (ls ? 1 : 0) + 0.5 * Math.ceil(extra.length / 2));
+  for (let i = 0; i < n; i++) {
+    let l = ch[0][i], r = ch[1][i];
+    if (c) { l += Math.SQRT1_2 * c[i]; r += Math.SQRT1_2 * c[i]; }
+    if (ls) l += Math.SQRT1_2 * ls[i];
+    if (rs) r += Math.SQRT1_2 * rs[i];
+    for (let e = 0; e < extra.length; e++) { if (e % 2) r += 0.5 * extra[e][i]; else l += 0.5 * extra[e][i]; }
+    L[i] = l * g; R[i] = r * g;
+  }
+  return [L, R];
+}

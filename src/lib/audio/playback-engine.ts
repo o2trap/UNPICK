@@ -31,6 +31,9 @@ export class PlaybackEngine {
   private _playing = false;
   private raf = 0;
   private listeners = new Set<Listener>();
+  private playToken = 0;
+  /** True while play() awaits ctx.resume(); a pause in that window cancels the pending start. */
+  private pending = false;
 
   mode: MonitorMode = "original";
   reduction = 1;
@@ -76,6 +79,8 @@ export class PlaybackEngine {
     this.original = toBuffer(ctx, original.sampleRate, original.channels);
     this.drums = null;
     this.mode = "original";
+    this.loopRegion = null;
+    this.startOffset = 0;
     this.applyGains();
     this.emit();
   }
@@ -173,7 +178,17 @@ export class PlaybackEngine {
 
   async play() {
     if (!this.ctx || !this.original || this._playing) return;
-    if (this.ctx.state === "suspended") await this.ctx.resume();
+    const token = ++this.playToken;
+    if (this.ctx.state === "suspended") {
+      this.pending = true;
+      try {
+        await this.ctx.resume();
+      } finally {
+        if (token === this.playToken) this.pending = false;
+      }
+    }
+    // A pause/stop/second play() may have happened while resuming.
+    if (token !== this.playToken || this._playing || !this.ctx || !this.original) return;
     let offset = this.startOffset;
     if (offset >= this.duration - 0.01) offset = 0;
     const [la, lb] = this.loopBounds();
@@ -209,6 +224,7 @@ export class PlaybackEngine {
   }
 
   private pauseInternal() {
+    this.playToken++;
     const pos = this.position;
     for (const s of this.sources) {
       s.onended = null;
@@ -226,7 +242,11 @@ export class PlaybackEngine {
   }
 
   pause() {
-    if (!this._playing) return;
+    if (!this._playing) {
+      this.playToken++; // cancel a play() still waiting for the audio context
+      this.pending = false;
+      return;
+    }
     this.pauseInternal();
     this.emit();
   }
@@ -238,7 +258,7 @@ export class PlaybackEngine {
   }
 
   toggle() {
-    if (this._playing) this.pause();
+    if (this._playing || this.pending) this.pause();
     else void this.play();
   }
 

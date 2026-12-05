@@ -64,6 +64,7 @@ export function ProcessingPanel() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
           {!running ? (
             <Button
+              key="start"
               size="lg"
               onClick={s.removeDrums}
               disabled={blocked}
@@ -73,7 +74,7 @@ export function ProcessingPanel() {
               {stem ? "PROCESS AGAIN" : "REMOVE DRUMS"}
             </Button>
           ) : (
-            <Button size="lg" variant="outline" onClick={processing.cancel} className="h-12 min-w-56 gap-2 rounded-xl text-sm font-semibold tracking-wider">
+            <Button key="cancel" size="lg" variant="outline" onClick={processing.userCancel} className="h-12 min-w-56 gap-2 rounded-xl text-sm font-semibold tracking-wider">
               <Square className="size-3.5" fill="currentColor" /> CANCEL
             </Button>
           )}
