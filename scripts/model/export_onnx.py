@@ -1,4 +1,5 @@
-"""Export the Demucs v4 (HTDemucs) fine-tuned DRUMS model to ONNX for browser inference.
+"""Export one Demucs v4 (HTDemucs) fine-tuned specialist (drums, bass, vocals or other) to ONNX
+for browser inference.
 
 The STFT / iSTFT are deliberately kept OUTSIDE the ONNX graph: ONNX Runtime Web's
 WebGPU backend does not implement the DFT/STFT ops and ONNX has no iSTFT op, so the
@@ -9,13 +10,13 @@ Graph inputs
   mix  float32 [1, 2, 343980]        time-domain stereo segment (already normalised)
   mag  float32 [1, 4, 2048, 336]     complex-as-channels spectrogram of `mix`
                                      (channel order: L.re, L.im, R.re, R.im)
-Graph outputs
-  drums_spec  float32 [1, 4, 2048, 336]  drums estimate, freq branch, complex-as-channels
-  drums_wave  float32 [1, 2, 343980]     drums estimate, time branch
+Graph outputs (<src> is the instrument, e.g. drums)
+  <src>_spec  float32 [1, 4, 2048, 336]  stem estimate, freq branch, complex-as-channels
+  <src>_wave  float32 [1, 2, 343980]     stem estimate, time branch
 
-Final drums = drums_wave + iSTFT(drums_spec).
+Final stem = <src>_wave + iSTFT(<src>_spec).
 
-Usage: python export_onnx.py <checkpoint.th> <out.onnx>
+Usage: python export_onnx.py <checkpoint.th> <out.onnx> [drums|bass|vocals|other]
 """
 import hashlib
 import sys
@@ -29,11 +30,20 @@ FREQS = 2048
 FRAMES = 336      # ceil(SEGMENT / 1024)
 
 
-class DrumsCore(nn.Module):
-    def __init__(self, m):
+# The four htdemucs_ft specialists: checkpoint SHA-256 prefix per instrument.
+CHECKPOINTS = {
+    "drums": "ba3fe64a",   # f7e0c4bc-ba3fe64a.th
+    "bass": "e57c48e6",    # d12395a8-e57c48e6.th
+    "other": "ef3bcb9c",   # 92cfc3b6-ef3bcb9c.th
+    "vocals": "f3cf25b2",  # 04573f0d-f3cf25b2.th
+}
+
+
+class StemCore(nn.Module):
+    def __init__(self, m, source):
         super().__init__()
         self.m = m
-        self.drums = m.sources.index("drums")
+        self.src = m.sources.index(source)
 
     def forward(self, mix, mag):
         m = self.m
@@ -100,31 +110,32 @@ class DrumsCore(nn.Module):
         x = x * std[:, None] + mean[:, None]
         xt = xt.view(B, S, -1, SEGMENT)
         xt = xt * stdt[:, None] + meant[:, None]
-        return x[:, self.drums], xt[:, self.drums]
+        return x[:, self.src], xt[:, self.src]
 
 
 def main():
     ckpt, out = sys.argv[1], sys.argv[2]
+    source = sys.argv[3] if len(sys.argv) > 3 else "drums"
     digest = hashlib.sha256(open(ckpt, "rb").read()).hexdigest()
-    assert digest.startswith("ba3fe64a"), f"unexpected checkpoint hash {digest}"
+    assert digest.startswith(CHECKPOINTS[source]), f"checkpoint {digest[:8]} is not the htdemucs_ft {source} model"
     # The fused "fast path" MHA kernel has no ONNX symbolic; use the decomposed path.
     torch.backends.mha.set_fastpath_enabled(False)
     model = load_model(ckpt)
     model.eval()
     assert model.cac and model.nfft == 4096 and model.samplerate == 44100
-    core = DrumsCore(model).eval()
+    core = StemCore(model, source).eval()
     mix = torch.randn(1, 2, SEGMENT)
     mag = torch.randn(1, 4, FREQS, FRAMES)
     with torch.no_grad():
         torch.onnx.export(
             core, (mix, mag), out,
             input_names=["mix", "mag"],
-            output_names=["drums_spec", "drums_wave"],
+            output_names=[f"{source}_spec", f"{source}_wave"],
             opset_version=17,
             do_constant_folding=True,
             dynamo=False,
         )
-    print("exported", out)
+    print("exported", source, out)
 
 
 if __name__ == "__main__":
