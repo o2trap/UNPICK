@@ -52,7 +52,7 @@ export default function HowItWorks() {
       <section className="space-y-3" aria-labelledby="hardware">
         <h2 id="hardware" className="text-xl font-semibold">Hardware requirements</h2>
         <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground">
-          <li><span className="text-foreground">Download:</span> the model is about 90 MB and is downloaded once, then cached by your browser (you can clear it in Settings).</li>
+          <li><span className="text-foreground">Download:</span> the model is about 90 MB and is downloaded once, then cached by your browser (you can clear it in Settings). On iPhone, use Share → Add to Home Screen to install DRUMLESS as an app: the model is kept with the installed app, so you don&apos;t download it again each visit.</li>
           <li><span className="text-foreground">GPU (fastest):</span> browsers with WebGPU (recent Chrome, Edge, Safari 26+, Firefox 141+ on Windows) run the model on your graphics card.</li>
           <li><span className="text-foreground">CPU fallback:</span> everywhere else it runs on the CPU with multi-threaded WebAssembly. On a modern 4-core laptop that is roughly real-time to 2× real-time — a 4-minute song takes about 4–8 minutes in Balanced mode.</li>
           <li><span className="text-foreground">Memory:</span> a typical song needs around 1–1.5 GB of RAM. Very long tracks need more; DRUMLESS warns you before processing when a file looks too large for your device.</li>

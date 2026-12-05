@@ -1,4 +1,4 @@
-"""Validate the exported ONNX drums model against the reference PyTorch Demucs implementation.
+"""Validate an exported ONNX stem model (drums, bass, vocals or other) against the reference PyTorch Demucs implementation.
 
 Implements the exact same pipeline the browser uses (numpy STFT, segmenting, overlap-add)
 and compares the drums stem with demucs.apply.apply_model(). Also reports SDR of the
@@ -101,10 +101,14 @@ def sdr(ref, est):
 
 def main():
     ckpt, onnx_path, fx = sys.argv[1:4]
+    source = sys.argv[4] if len(sys.argv) > 4 else "drums"
+    import os
     mix, sr = sf.read(f"{fx}_mix.wav", dtype="float32")
     mix = mix.T
-    true_drums = sf.read(f"{fx}_drums.wav", dtype="float32")[0].T
-    nod = sf.read(f"{fx}_nodrums.wav", dtype="float32")[0].T
+    has_truth = os.path.exists(f"{fx}_{source}.wav")
+    if has_truth:
+        true_drums = sf.read(f"{fx}_{source}.wav", dtype="float32")[0].T
+        nod = sf.read(f"{fx}_no{source}.wav", dtype="float32")[0].T
     so = ort.SessionOptions()
     sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
     import time
@@ -122,11 +126,12 @@ def main():
     with torch.no_grad():
         o = apply_model(model, w[None], shifts=0, split=True, overlap=0.25, progress=False)[0]
     o = o * ref.std() + ref.mean()
-    ref_drums = o[model.sources.index("drums")].numpy()
-    print(f"ONNX vs PyTorch drums: SDR {sdr(ref_drums, drums):.1f} dB, max abs diff {np.abs(ref_drums-drums).max():.2e}")
-    print(f"drum stem SDR vs truth: onnx {sdr(true_drums, drums):.2f} dB, torch {sdr(true_drums, ref_drums):.2f} dB")
-    resid = mix - drums
-    print(f"drumless SDR vs true no-drums: {sdr(nod, resid):.2f} dB (input mix baseline {sdr(nod, mix):.2f} dB)")
+    ref_drums = o[model.sources.index(source)].numpy()
+    print(f"ONNX vs PyTorch {source}: SDR {sdr(ref_drums, drums):.1f} dB, max abs diff {np.abs(ref_drums-drums).max():.2e}")
+    if has_truth:
+        print(f"{source} stem SDR vs truth: onnx {sdr(true_drums, drums):.2f} dB, torch {sdr(true_drums, ref_drums):.2f} dB")
+        resid = mix - drums
+        print(f"no-{source} SDR vs truth: {sdr(nod, resid):.2f} dB (input mix baseline {sdr(nod, mix):.2f} dB)")
 
 
 if __name__ == "__main__":

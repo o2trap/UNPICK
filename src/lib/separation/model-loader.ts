@@ -3,8 +3,7 @@
  * verifies every part's SHA-256, caches the parts, and returns the concatenated ONNX bytes.
  */
 import type { ModelConfig } from "./model-config";
-import { modelBaseUrl } from "./model-config";
-import { getCached, putCached } from "@/lib/storage/model-cache";
+import { getCached, getCachedManifest, manifestUrl, partUrl, putCached, putCachedManifest } from "@/lib/storage/model-cache";
 
 export interface ModelManifest {
   id: string;
@@ -65,17 +64,36 @@ async function fetchWithProgress(url: string, onBytes: (n: number) => void, sign
   return out.buffer;
 }
 
+function isManifest(m: unknown): m is ModelManifest {
+  const x = m as ModelManifest | null;
+  return !!x && typeof x.totalBytes === "number" && Array.isArray(x.parts) && x.parts.length > 0;
+}
+
+/**
+ * Fetches the model manifest from the network and caches it. When the network is unavailable
+ * (e.g. an installed home-screen app opened offline) the cached copy is used, so the cached
+ * parts can still be found and the model doesn't have to be downloaded again.
+ */
 export async function loadManifest(model: ModelConfig, signal?: AbortSignal): Promise<ModelManifest> {
-  const url = `${modelBaseUrl()}/${model.path}/manifest.json`;
-  let res: Response;
+  const url = manifestUrl(model);
+  let res: Response | null = null;
+  let networkError: unknown = null;
   try {
     res = await fetch(url, { signal, cache: "no-cache" });
   } catch (e) {
     if (signal?.aborted) throw e;
-    throw new ModelLoadError("Could not reach the model files. Check your connection and try again.", e);
+    networkError = e;
   }
-  if (!res.ok) throw new ModelLoadError(`Model manifest not found (HTTP ${res.status}). The deployment may be missing the model files — see public/models/README.md.`);
-  return (await res.json()) as ModelManifest;
+  if (res?.ok) {
+    const manifest = (await res.json()) as unknown;
+    if (!isManifest(manifest)) throw new ModelLoadError("The model manifest is malformed. The deployment may be missing the model files — see public/models/README.md.");
+    await putCachedManifest(model, manifest);
+    return manifest;
+  }
+  const cached = await getCachedManifest<ModelManifest>(model);
+  if (isManifest(cached)) return cached;
+  if (res) throw new ModelLoadError(`Model manifest not found (HTTP ${res.status}). The deployment may be missing the model files — see public/models/README.md.`);
+  throw new ModelLoadError("Could not reach the model files. Check your connection and try again.", networkError);
 }
 
 export async function loadModelBytes(
@@ -84,14 +102,13 @@ export async function loadModelBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const manifest = await loadManifest(model, signal);
-  const base = `${modelBaseUrl()}/${model.path}`;
   const result = new Uint8Array(manifest.totalBytes);
   let loaded = 0;
   let allCached = true;
   let offset = 0;
   for (const part of manifest.parts) {
     // The hash in the cache key means a new model version never reuses stale parts.
-    const url = `${base}/${part.file}?sha=${part.sha256.slice(0, 16)}`;
+    const url = partUrl(model, part);
     let buf = await getCached(url);
     let verified = false;
     if (buf && buf.byteLength === part.bytes) {

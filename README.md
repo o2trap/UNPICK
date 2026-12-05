@@ -124,7 +124,7 @@ A single 7.8 s inference window takes ~9.5 s on that 4-core CPU. On a typical mo
 ## Limitations
 
 - Separation isn't perfect: faint cymbal wash, reverb tails or artefacts on percussive instruments can remain, especially in dense or lo-fi mixes.
-- The first run downloads 90 MB (cached afterwards; clearable in Settings).
+- The first run downloads 90 MB (cached afterwards; clearable in Settings). On iPhone, add DRUMLESS to the Home Screen (Share → Add to Home Screen) so the model stays saved with the app; the installed app has its own storage, so it downloads the model once more on first use there. See [docs/PWA.md](docs/PWA.md).
 - Surround files are downmixed to stereo on import.
 - DRM-protected files and AAC/M4A/OGG aren't supported.
 

@@ -1,7 +1,7 @@
 """Generate a royalty-free synthetic test song (drums + bass + chords + lead) at 44.1 kHz.
 
-Writes <out>_mix.wav, <out>_drums.wav and <out>_nodrums.wav so separation quality can be
-measured objectively (SDR of the drumless output against the true no-drums stem).
+Writes <out>_mix.wav, <out>_drums.wav, <out>_nodrums.wav, <out>_bass.wav and <out>_nobass.wav so
+separation quality can be measured objectively (SDR of the output against the true stem-free mix).
 Usage: python make_fixture.py <out_prefix> [seconds]
 """
 import sys
@@ -25,6 +25,7 @@ def main():
     beat = 60 / bpm
     drums = np.zeros((2, n))
     music = np.zeros((2, n))
+    basses = np.zeros((2, n))
 
     def add(buf, start, sig, pan=0.0):
         s = int(start * SR)
@@ -64,7 +65,7 @@ def main():
         r = roots[i % 4]
         saw = 2 * ((r * tt) % 1.0) - 1
         bass = np.convolve(saw, np.ones(8) / 8, mode="same") * 0.35 * np.minimum(tt / 0.01, 1)
-        add(music, i * bar, bass)
+        add(basses, i * bar, bass)
         pad = sum(np.sin(2 * np.pi * f * tt + np.sin(2 * np.pi * 0.3 * tt)) for f in chords[i % 4])
         add(music, i * bar, 0.08 * pad * np.minimum(tt / 0.4, 1), -0.3)
         for q in range(8):
@@ -76,9 +77,10 @@ def main():
             add(music, i * bar + q * beat / 2, 0.12 * lead, 0.35)
         i += 1
 
-    mix = drums + music
+    mix = drums + basses + music
     peak = np.abs(mix).max() / 0.89
-    for name, sig in (("mix", mix), ("drums", drums), ("nodrums", music)):
+    stems = (("mix", mix), ("drums", drums), ("nodrums", basses + music), ("bass", basses), ("nobass", drums + music))
+    for name, sig in stems:
         sf.write(f"{out}_{name}.wav", (sig / peak).T.astype(np.float32), SR, subtype="PCM_16")
     print("wrote", out, secs, "s")
 

@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-ft-bass-v1",
+  "file": "htdemucs_ft_bass_fp16.onnx",
+  "totalBytes": 90407894,
+  "sha256": "88d080308c3c58cd9ddecf90d55f251aa0ac44f7b6626275603274cc951fd583",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "0b08c64aaa5346015f1cbba07f06afa85dbb852760d53d6668310cf342597a46"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 43221974,
+      "sha256": "dac4e01b16e11dace114ef4700f1efd915ff2c3b1482897ec99e4f1aa27fa16e"
+    }
+  ]
+}
