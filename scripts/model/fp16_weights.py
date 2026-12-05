@@ -4,6 +4,10 @@ The official HTDemucs checkpoints are themselves saved in float16, so for every 
 round-trips exactly through float16 this is lossless. Weights that do not round-trip exactly
 (e.g. constant-folded tensors) are left in float32. Computation stays float32.
 
+The app runs the low-memory (v2) models with graph optimisation disabled, so the casts run at
+inference time and the weights stay float16 in memory (~180 MB less than pre-cast float32).
+Next step: reorder_graph.py.
+
 Usage: python fp16_weights.py in.onnx out.onnx
 """
 import sys

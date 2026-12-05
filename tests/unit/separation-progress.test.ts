@@ -38,7 +38,7 @@ describe("JobProgress", () => {
     cachedJob.ready(0);
     dlJob.ready(0);
     expect(dlJob.segment(0, 5, { base: 0 })).toBeGreaterThan(cachedJob.segment(0, 5, { base: 0 }));
-    expect(formatMb(MB90)).toBe("90.4");
+    expect(formatMb(MB90)).toBe("90.7");
   });
 
   it("never moves backwards on a GPU→CPU retry and extends the work instead", () => {
@@ -198,5 +198,22 @@ describe("estimateJobMemoryBytes", () => {
     const caps = { webgpu: false, webgpuAdapter: null, wasmSimd: true, wasmThreads: true, crossOriginIsolated: true, cores: 8, deviceMemoryGb: null, mobile: true, cacheStorage: true, webAudio: true };
     expect(resourceWarning(200, 44100, caps, 3)?.message).toContain("3 models");
     expect(resourceWarning(200, 44100, caps)?.message).not.toContain("models");
+  });
+});
+
+describe("resourceWarning on iOS", () => {
+  const ios = { webgpu: false, webgpuAdapter: null, wasmSimd: true, wasmThreads: true, crossOriginIsolated: true, cores: 6, deviceMemoryGb: null, mobile: true, ios: true, cacheStorage: true, webAudio: true };
+  it("warns above 6 minutes and names the instrument count", () => {
+    const w = resourceWarning(7 * 60, 44100, ios, 2);
+    expect(w?.level).toBe("warn");
+    expect(w?.message).toContain("2 instruments");
+    expect(w?.message).toMatch(/run out of memory/);
+  });
+  it("blocks above 12 minutes", () => {
+    expect(resourceWarning(13 * 60, 44100, ios)?.level).toBe("block");
+    expect(resourceWarning(13 * 60, 44100, { ...ios, ios: false })?.level).toBe("warn");
+  });
+  it("keeps the normal phone hint for short songs", () => {
+    expect(resourceWarning(4 * 60, 44100, ios)?.level).toBe("info");
   });
 });

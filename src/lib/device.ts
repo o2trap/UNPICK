@@ -8,6 +8,8 @@ export interface DeviceCapabilities {
   cores: number;
   deviceMemoryGb: number | null;
   mobile: boolean;
+  /** iPhone/iPad: Safari closes the tab outright above its per-tab memory limit (~1.5–2 GB). */
+  ios?: boolean;
   cacheStorage: boolean;
   webAudio: boolean;
 }
@@ -35,6 +37,7 @@ export async function detectCapabilities(): Promise<DeviceCapabilities> {
     cores: navigator.hardwareConcurrency || 1,
     deviceMemoryGb: nav.deviceMemory ?? null,
     mobile: nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent),
+    ios: /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1),
     cacheStorage: typeof caches !== "undefined",
     webAudio: typeof AudioContext !== "undefined",
   };
@@ -62,6 +65,15 @@ export function resourceWarning(durationSec: number, sampleRate: number, caps: D
   const stems = Math.max(1, Math.round(stemCount));
   const needGb = need / 1024 ** 3;
   if (durationSec > 30 * 60) return { level: "block", message: `This track is ${Math.round(durationSec / 60)} minutes long. Tracks over 30 minutes need more memory than a browser tab can safely use — please trim it first.` };
+  if (caps?.ios) {
+    // Safari on iPhone/iPad has a hard per-tab memory limit and gives no warning before it
+    // reloads the page ("A problem repeatedly occurred"). The models run one at a time, so the
+    // instrument count adds time, and a little memory for each finished stem.
+    const min = Math.round(durationSec / 60);
+    const what = stems > 1 ? `removing ${stems} instruments (${stems} models, one after another)` : "this separation";
+    if (durationSec > 12 * 60) return { level: "block", message: `This track is ${min} minutes long. On iPhone and iPad, tracks over 12 minutes need more memory than Safari allows a tab — please trim it first, or use a computer.` };
+    if (durationSec > 6 * 60) return { level: "warn", message: `This track is ${min} minutes long. On iPhone and iPad, ${what} may run out of memory, and Safari would then reload the page. Close other tabs and apps, or trim the track to under 6 minutes.` };
+  }
   const mem = caps?.deviceMemoryGb; // browsers cap this value at 8
   if (mem && needGb > mem * 0.5) return { level: "warn", message: `This track needs roughly ${needGb.toFixed(1)} GB of memory to process and your device reports ${mem} GB. It may fail — close other tabs or use a shorter excerpt.` };
   if (durationSec > 12 * 60) return { level: "warn", message: `Long track (${Math.round(durationSec / 60)} min): processing will take a while${stems > 1 ? ` (${stems} models run one after another)` : ""} and needs about ${needGb.toFixed(1)} GB of memory.` };

@@ -190,6 +190,11 @@ export async function isStoragePersisted(): Promise<boolean | null> {
  * both WebGPU and WebAssembly. They never appear in the page's own resource list.
  */
 export const ORT_RUNTIME_URLS = ["/ort/ort.all.min.mjs", "/ort/ort-wasm-simd-threaded.jsep.mjs", "/ort/ort-wasm-simd-threaded.jsep.wasm"] as const;
+/**
+ * The CPU-only runtime: what the separation worker loads on iOS (and wherever WebGPU isn't
+ * used). Much lighter for Safari to compile than the JSEP build.
+ */
+export const ORT_CPU_RUNTIME_URLS = ["/ort/ort.wasm.min.mjs", "/ort/ort-wasm-simd-threaded.mjs", "/ort/ort-wasm-simd-threaded.wasm"] as const;
 /** The MP3 encoder the export worker loads at runtime (small). */
 export const ENCODER_URLS = ["/encoders/mp3.wasm"] as const;
 
@@ -272,7 +277,8 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
       // the installed app, or anyone who already has a separation model on this device.
       const models = await cachedModelSummary().catch(() => null);
       const wantsRuntime = isStandalone() || (!!models && Object.values(models).some(Boolean));
-      const runtime = [...ENCODER_URLS, ...(wantsRuntime ? ORT_RUNTIME_URLS : [])].map((u) => location.origin + u);
+      const ortUrls = isIOSDevice(navigator.userAgent, navigator.maxTouchPoints) ? ORT_CPU_RUNTIME_URLS : ORT_RUNTIME_URLS;
+      const runtime = [...ENCODER_URLS, ...(wantsRuntime ? ortUrls : [])].map((u) => location.origin + u);
       target.postMessage({ type: "CACHE_URLS", urls: [page, ...resources, ...runtime], pages: [page] });
       // Worker chunks are fetched only when a worker starts; load them once under the service
       // worker's control so every feature also starts offline.

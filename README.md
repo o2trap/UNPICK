@@ -65,7 +65,7 @@ Full details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Models | HTDemucs v4, the four `htdemucs_ft` specialists: **drums** (`f7e0c4bc-ba3fe64a`), **bass** (`d12395a8-e57c48e6`), **vocals** (`04573f0d-f3cf25b2`), **other** (`92cfc3b6-ef3bcb9c`) |
 | Authors / licence | Rouard, Massa, Défossez — Meta AI · **MIT** (all four) |
 | Why these models | The best open separation quality (MUSDB18-HQ drums SDR ≈ 10 dB for `htdemucs_ft`). Each specialist is a separate network, so only the instruments you select are downloaded and run. |
-| Browser format | ONNX opset 17, float16 weights → float32 compute, **≈ 90.4 MB each** (2 parts), identical graph I/O (`mix`/`mag` → `<instrument>_spec`/`<instrument>_wave`) |
+| Browser format | ONNX opset 17, float16 weights → float32 compute, **≈ 90.7 MB each** (2 parts), identical graph I/O (`mix`/`mag` → `<instrument>_spec`/`<instrument>_wave`). Low-memory export (v2): head-wise attention + memory-aware node order, run with graph optimisation disabled — about 1.2 GB peak per inference instead of 2.6 GB, so it fits iPhone Safari |
 | Verified | Drums ONNX pipeline vs PyTorch Demucs: **86 dB** agreement. In-browser WASM: 55–74 dB. In-browser WebGPU: 72–98 dB vs Python ORT |
 
 The Python Demucs code can't run in a browser, so the network is exported with STFT/iSTFT *outside* the graph. Those are re-implemented in TypeScript and unit-tested against PyTorch to > 100 dB. See [public/models/README.md](public/models/README.md) for the conversion pipeline (`scripts/model/`), checksums and alternative hosting.
@@ -97,7 +97,7 @@ vercel          # preview
 vercel --prod   # production
 ```
 
-**Size notes.** The static output is about 400 MB: 4 × 90 MB of models plus 45 MB of ONNX Runtime WASM. Users download only the models they select and one ~15–30 MB runtime variant. Static assets aren't subject to the serverless function size limit. If you'd rather not serve the model from Vercel, host the `public/models/htdemucs-ft-*-v1/` directories on any CORS-enabled static host and set `NEXT_PUBLIC_MODEL_BASE_URL` (see the models README). Inference stays local either way.
+**Size notes.** The static output is about 400 MB: 4 × 90 MB of models plus 45 MB of ONNX Runtime WASM. Users download only the models they select and one ~15–30 MB runtime variant. Static assets aren't subject to the serverless function size limit. If you'd rather not serve the model from Vercel, host the `public/models/htdemucs-ft-*-v2/` directories on any CORS-enabled static host and set `NEXT_PUBLIC_MODEL_BASE_URL` (see the models README). Inference stays local either way.
 
 ### Environment variables
 
@@ -159,8 +159,8 @@ src/
   lib/separation/      model config (4 stems)/loader, stem extractor (overlap-add), ONNX segment runner, engine client
   lib/storage/         model cache (Cache Storage)
   workers/             separation.worker.ts, export.worker.ts, analysis.worker.ts (tempo)
-public/models/         ONNX model parts + manifest (htdemucs-ft-{drums,bass,vocals,other}-v1)
-scripts/model/         export / fp16 / validate / split / fixture tools
+public/models/         ONNX model parts + manifest (htdemucs-ft-{drums,bass,vocals,other}-v2)
+scripts/model/         export / fp16 / reorder / validate / split / fixture tools
 tests/unit, tests/e2e  vitest unit tests, Playwright real-model test
 design-system/         UI/UX Pro Max design system (MASTER.md + project overrides)
 ```

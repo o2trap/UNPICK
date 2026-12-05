@@ -13,7 +13,7 @@
 Constraints we checked:
 
 - **ONNX ops.** ONNX has no iSTFT, and ORT-Web's WebGPU EP has no STFT/DFT kernels, so both run in TypeScript. The PyTorch fused multi-head-attention fast path has no ONNX symbolic; it is disabled during export.
-- **Memory.** About 170 MB of float32 weights in RAM, plus activations for one 7.8 s window (a few hundred MB), plus PCM buffers. A 4-minute song peaks around 1–1.5 GB.
+- **Memory.** The straightforward export peaked at about 2.6 GB per inference in the browser — over iPhone Safari's per-tab limit (~1.5–2 GB), which kills the tab ("A problem repeatedly occurred"). The v2 export (below) peaks at about 1.2 GB with identical output.
 - **Speed.** About 9.5 s per 7.8 s window on 4 CPU threads (measured). WebGPU on real GPUs is much faster. Correctness is verified under SwiftShader at 72–98 dB.
 
 ## Module map
@@ -40,6 +40,17 @@ Constraints we checked:
 | Encoding (WAV 16/24, MP3) | `lib/audio/audio-encoder.ts`, `workers/export.worker.ts`, `hooks/useExport.ts` |
 | Synced playback | `lib/audio/playback-engine.ts`, `hooks/useAudioPlayer.ts` |
 | Session state (survives navigation): selection, per-quality stem cache, applied result, tempo grid, metronome | `components/studio/StudioProvider.tsx` |
+
+## Low-memory model export (v2) and runtime
+
+- **Export** (`scripts/model/export_onnx.py`): every `nn.MultiheadAttention` is replaced by `HeadwiseMHA`, which computes attention one head at a time with a zero-valued data dependency between heads, so a runtime can't schedule all eight 2688×2688 score matrices at once (220 MB → 28 MB live per layer). The frequency-branch decoder's 3×3 convolutions run in frequency strips (`FreqChunkedConv2d`), which shrinks ONNX Runtime's im2col workspace. The swap is checked against the original module before export.
+- **Node order** (`scripts/model/reorder_graph.py`): the node list is rewritten in a greedy memory-aware topological order. ONNX Runtime's sequential executor follows the stored order.
+- **Session options** (`workers/separation.worker.ts`): models with `lowMemoryGraph` (all four v2 models) run with `graphOptimizationLevel: "disabled"` — the optimiser would re-fuse and reorder the graph (peak back to ~2.2 GB) and pre-cast the fp16 weights (~180 MB more) — and every session uses `enableCpuMemArena: false`. Peak per inference: 2.6 GB → 1.2 GB; output 75–86 dB vs PyTorch; WASM speed unchanged.
+- **Runtime bundle**: the worker imports the CPU-only `ort.wasm.min.mjs` whenever WebGPU won't be used, and always on iOS/iPadOS (WebGPU is skipped there). The WebGPU/JSEP `ort.all.min.mjs` alone can make WebKit's optimising compiler use several GB (onnxruntime issues #26827, #33516). A worker keeps the bundle it loaded first; with the CPU-only one, a later job runs on the CPU.
+- **iOS specifics**: one WASM thread, and the model bytes are dropped as soon as the session holds the weights (re-read from Cache Storage if a session has to be rebuilt). The UI warns above 6 minutes and refuses tracks over 12 minutes on iPhone/iPad (`lib/device.ts`).
+- **JS side**: the extractor never materialises the normalised or shift-padded signal (each window is normalised as it is cut, the overlap-add accumulates straight into the output), and the native-rate input is not kept once it has been resampled. Results are bit-identical to the straightforward version.
+
+Rebuild: `export_onnx.py` → `fp16_weights.py` → `reorder_graph.py` → `validate.py` → `split_model.mjs` (commands in `public/models/README.md`).
 
 Adding a model means exporting it with the same I/O contract, or adding a new segment runner, plus a `ModelConfig` entry and a model directory. The driver (`extractDrums`, used for every stem) is model-agnostic.
 

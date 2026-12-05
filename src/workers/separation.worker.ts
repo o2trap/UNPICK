@@ -7,6 +7,11 @@
  * after another: the audio is resampled to 44.1 kHz once, then for every instrument its model is
  * loaded (verified, cached), run over the whole song, and released before the next one, so peak
  * memory stays at about one model.
+ *
+ * iPhone/iPad Safari kills the whole tab when it goes over its memory limit (~1.5–2 GB), so on
+ * iOS the worker takes the leanest path: the CPU-only ONNX Runtime bundle (the WebGPU/JSEP one
+ * makes WebKit's optimising compiler use several GB on its own), one thread, no memory arena, and
+ * the model bytes are dropped as soon as the session holds them.
  */
 import type * as Ort from "onnxruntime-web";
 import { MAX_SHIFT_SEC, QUALITY_PRESETS, STEM_MODELS, type StemModelConfig } from "@/lib/separation/model-config";
@@ -33,29 +38,47 @@ const ORT_BASE = "/ort/";
 /** The chunked extractor is instrument-agnostic: it returns whatever stem the model outputs. */
 const extractStem = extractDrums;
 
-let ortPromise: Promise<typeof Ort> | null = null;
+/** iPhone, iPod or iPad (iPadOS reports itself as a Mac, but with a touch screen). */
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && (navigator.maxTouchPoints ?? 0) > 1);
+
 /**
- * The one resident model: its bytes (kept to rebuild the session on a GPU→CPU fallback) and its
- * session. Kept after a job so re-running the same instrument starts instantly; replaced (and
+ * Which ONNX Runtime build is loaded: "all" (WebGPU + CPU) or "wasm" (CPU only, far smaller to
+ * compile). A worker loads one of them, once.
+ */
+type OrtBundle = "all" | "wasm";
+let ortLoad: { bundle: OrtBundle; promise: Promise<typeof Ort> } | null = null;
+/**
+ * The one resident model: its bytes (kept to rebuild the session on a GPU→CPU fallback; dropped
+ * on iOS once a session exists, and re-read from Cache Storage if another session is needed) and
+ * its session. Kept after a job so re-running the same instrument starts instantly; replaced (and
  * released first) when another instrument is needed.
  */
-let resident: { inst: Instrument; bytes: Uint8Array; session: { s: Ort.InferenceSession; backend: Backend } | null } | null = null;
+let resident: { inst: Instrument; model: StemModelConfig; bytes: Uint8Array | null; session: { s: Ort.InferenceSession; backend: Backend } | null } | null = null;
 /** Set when WebGPU inference failed on this device; later jobs go straight to the CPU. */
 let gpuFailed = false;
 
-function loadOrt(): Promise<typeof Ort> {
+function loadOrt(wanted: OrtBundle): Promise<{ ort: typeof Ort; bundle: OrtBundle }> {
   // ONNX Runtime Web is served as a static file (copied from node_modules at build time) and
-  // imported at runtime, so the bundler never has to process its WASM glue code.
-  ortPromise ??= import(/* webpackIgnore: true */ /* turbopackIgnore: true */ `${ORT_BASE}ort.all.min.mjs`).then((ort: typeof Ort) => {
-    ort.env.wasm.wasmPaths = new URL(ORT_BASE, self.location.origin).href;
-    ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
-    ort.env.logLevel = "error";
-    return ort;
-  }).catch((e: unknown) => {
-    ortPromise = null; // allow a retry instead of caching the failure
-    throw Object.assign(new Error("runtime-init"), { cause: e });
-  });
-  return ortPromise;
+  // imported at runtime, so the bundler never has to process its WASM glue code. Once a bundle
+  // is loaded it stays: a later job that would prefer the other one uses the loaded one (the
+  // CPU-only bundle then simply runs on the CPU).
+  if (!ortLoad) {
+    const bundle = wanted;
+    const file = bundle === "all" ? "ort.all.min.mjs" : "ort.wasm.min.mjs";
+    const promise = import(/* webpackIgnore: true */ /* turbopackIgnore: true */ `${ORT_BASE}${file}`).then((ort: typeof Ort) => {
+      ort.env.wasm.wasmPaths = new URL(ORT_BASE, self.location.origin).href;
+      // One thread on iOS: every pthread worker costs memory there, and the tab limit is tight.
+      ort.env.wasm.numThreads = !IOS && self.crossOriginIsolated ? Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+      ort.env.logLevel = "error";
+      return ort;
+    }).catch((e: unknown) => {
+      ortLoad = null; // allow a retry instead of caching the failure
+      throw Object.assign(new Error("runtime-init"), { cause: e });
+    });
+    ortLoad = { bundle, promise };
+  }
+  const { bundle, promise } = ortLoad;
+  return promise.then((ort) => ({ ort, bundle }));
 }
 
 function post(msg: WorkerResponse, transfer: Transferable[] = []) {
@@ -85,25 +108,41 @@ async function dropResident(): Promise<void> {
   resident = null;
 }
 
-async function getSession(ort: typeof Ort, preferred: "auto" | Backend): Promise<{ s: Ort.InferenceSession; backend: Backend }> {
+/** Whether this job should try WebGPU at all (never on iOS: its Safari has none, and the WASM path is leaner). */
+async function wantsGpu(preferred: "auto" | Backend): Promise<boolean> {
+  return !IOS && preferred !== "wasm" && !gpuFailed && (await webgpuUsable());
+}
+
+async function getSession(ort: typeof Ort, wantGpu: boolean): Promise<{ s: Ort.InferenceSession; backend: Backend }> {
   const r = resident!;
-  const wantGpu = preferred !== "wasm" && !gpuFailed && (await webgpuUsable());
   if (r.session && (r.session.backend === "webgpu") === wantGpu) return r.session;
   await releaseSession();
+  // The bytes were dropped after the previous session (iOS): read them back from Cache Storage.
+  let bytes: Uint8Array | null = r.bytes ?? (await loadModelBytes(r.model, () => {}));
   const order: Backend[] = wantGpu ? ["webgpu", "wasm"] : ["wasm"];
   let lastErr: unknown;
-  for (const backend of order) {
-    try {
-      const s = await ort.InferenceSession.create(r.bytes, {
-        executionProviders: [backend],
-        graphOptimizationLevel: "all",
-      });
-      r.session = { s, backend };
-      return r.session;
-    } catch (e) {
-      lastErr = e;
-      if (backend === "webgpu") gpuFailed = true; // don't retry the GPU on later jobs
+  try {
+    for (const backend of order) {
+      try {
+        const s = await ort.InferenceSession.create(bytes, {
+          executionProviders: [backend],
+          // Low-memory exports must run unoptimised: the optimiser would undo their node order
+          // and up-cast the fp16 weights (see ModelConfig.lowMemoryGraph).
+          graphOptimizationLevel: r.model.lowMemoryGraph ? "disabled" : "all",
+          // No arena: freed activations go back to the WASM heap instead of a growing pool.
+          enableCpuMemArena: false,
+        });
+        r.session = { s, backend };
+        // The session has its own copy of the weights; on iOS don't keep a second one around.
+        r.bytes = IOS ? null : bytes;
+        return r.session;
+      } catch (e) {
+        lastErr = e;
+        if (backend === "webgpu") gpuFailed = true; // don't retry the GPU on later jobs
+      }
     }
+  } finally {
+    bytes = null;
   }
   throw Object.assign(new Error("runtime-init"), { cause: lastErr });
 }
@@ -117,6 +156,16 @@ function classify(e: unknown, inst?: Instrument): { code: SeparationErrorCode; m
   if (e instanceof Error && e.message === "runtime-init")
     return { code: "runtime-init", message: "The AI engine could not start in this browser (it failed to load, or neither WebGPU nor WebAssembly is usable). Check your connection and try again, or use an up-to-date Chrome, Edge, Firefox or Safari.", detail };
   return { code: "inference", message: `Something went wrong while separating the ${inst ? STEM_NOUN[inst] : "audio"}. Please try again.`, detail };
+}
+
+/**
+ * Stereo input at the model rate. When the rate already matches, the native buffers are used
+ * as they are (extractStem never mutates its input), so there is no extra full-length copy; when
+ * it doesn't, only the resampled copy outlives this function.
+ */
+function toModelRate(native: Float32Array[], nativeRate: number, modelRate: number): Float32Array[] {
+  const stereo = native.length >= 2 ? [native[0], native[1]] : [native[0], native[0]];
+  return nativeRate === modelRate ? stereo : resample(stereo, nativeRate, modelRate);
 }
 
 function fit(c: Float32Array, n: number): Float32Array {
@@ -162,12 +211,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
 
     // --- Preparation (once for the whole job) --------------------------------------------
     progress({ stage: "preparing", fraction: 0, message: "Preparing audio" });
-    const native = req.channels;
-    const nativeChannels = native.length;
-    const n = native[0].length;
-    const stereo = nativeChannels >= 2 ? [native[0], native[1]] : [native[0], native[0]];
-    // extractStem never mutates its input, so the native buffers can be used directly at 44.1 kHz.
-    const at44 = req.sampleRate === modelRate ? stereo : resample(stereo, req.sampleRate, modelRate);
+    const nativeChannels = req.channels.length;
+    const n = req.channels[0].length;
+    const at44 = toModelRate(req.channels, req.sampleRate, modelRate);
     req.channels = []; // drop our reference to the native copy (at44 may still alias it)
 
     const preset = QUALITY_PRESETS[req.options.quality];
@@ -186,7 +232,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
     progress({ stage: "preparing", fraction: job.prep(1), message: "Preparing audio" });
 
     progress({ stage: "loading-model", fraction: job.fraction(), message: "Starting AI engine" });
-    const ort = await loadOrt();
+    // The CPU-only bundle whenever WebGPU won't be used (always on iOS).
+    const gpuWanted = await wantsGpu(req.options.backend);
+    const { ort, bundle } = await loadOrt(gpuWanted ? "all" : "wasm");
 
     let lastBackend: Backend = "wasm";
     const count = instruments.length;
@@ -224,11 +272,11 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
           downloadSec = (performance.now() - dlStart) / 1000;
           job.recordDownload(bytes.byteLength, downloadSec);
         }
-        resident = { inst, bytes, session: null };
+        resident = { inst, model, bytes, session: null };
       }
       progress({ stage: "analysing", fraction: job.fraction(), message: `Starting AI engine for ${STEM_NOUN[inst]}${of(k)}`, etaSec: job.eta(k), instrument });
       const hadSession = !!resident?.session;
-      let { s, backend } = await getSession(ort, req.options.backend);
+      let { s, backend } = await getSession(ort, bundle === "all" && (await wantsGpu(req.options.backend)));
       // Overhead of getting a model ready (cache read + session creation, download time excluded),
       // used to estimate the instruments still to come.
       if (loadedHere || !hadSession) job.recordOverhead(Math.max(0, (performance.now() - loadStart) / 1000 - downloadSec));
@@ -264,7 +312,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         // GPU driver/runtime failure: redo this instrument on the CPU (later ones use it too).
         gpuFailed = true;
         await releaseSession();
-        ({ s, backend } = await getSession(ort, "wasm"));
+        ({ s, backend } = await getSession(ort, false));
         stem44 = await separate(job.retry(k), " · GPU failed, using CPU");
       }
       lastBackend = backend;
