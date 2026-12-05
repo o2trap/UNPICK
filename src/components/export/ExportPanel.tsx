@@ -9,33 +9,45 @@ import { useStudio } from "@/components/studio/StudioProvider";
 import { estimateSize, mp3OutputRate } from "@/lib/audio/audio-encoder";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
 import type { ExportFormat, Mp3Bitrate } from "@/types/audio";
-import type { RenderSource } from "@/lib/audio/audio-reconstruction";
+import type { RenderTrack } from "@/lib/audio/audio-reconstruction";
 import type { ExportRequest } from "@/workers/export.worker";
-
-const SOURCES: { id: RenderSource; label: string; suffix: string }[] = [
-  { id: "drumless", label: "Drumless track", suffix: "drumless" },
-  { id: "drums", label: "Isolated drum stem", suffix: "drums" },
-];
+import { Switch } from "@/components/ui/switch";
+import { exportFileSuffix, trackNames } from "@/lib/instrument-labels";
 
 export function ExportPanel() {
   const s = useStudio();
-  const [source, setSource] = useState<RenderSource>("drumless");
+  const [chosenTrack, setTrack] = useState<RenderTrack>("result");
+  const [withClick, setWithClick] = useState(false);
   const { busy, result } = s.exporter.status;
-  if (!s.audio || !s.stem) return null;
+  if (!s.audio) return null;
 
   const { info, pcm } = s.audio;
+  const applied = s.applied;
+  const hasResult = !!s.stem && applied.length > 0 && applied.every((i) => !!s.stem!.stems[i]);
+  const track: RenderTrack = hasResult ? chosenTrack : "original";
+  // A click at 0% volume would add nothing: don't name or describe the file as having one.
+  const clickAvailable = !!s.grid && s.metronomeVolume > 0;
+  const click = withClick && clickAvailable;
+  const names = trackNames(applied);
+  const TRACKS: { id: RenderTrack; label: string }[] = [
+    { id: "result", label: hasResult ? names.processed : "Result (process first)" },
+    { id: "removed", label: hasResult ? `${names.removed} (removed parts)` : "Removed parts (process first)" },
+    { id: "original", label: names.original },
+  ];
   const fmt = s.prefs.exportFormat;
   const outRate = fmt === "mp3" ? mp3OutputRate(info.sampleRate) : info.sampleRate;
   const size = estimateSize(fmt, info.durationSec, outRate, info.channelCount, s.prefs.mp3Bitrate);
-  const suffix = SOURCES.find((x) => x.id === source)!.suffix;
-  const fileName = `${info.baseName}-${suffix}.${fmt === "mp3" ? "mp3" : "wav"}`;
+  const fileName = `${info.baseName}-${exportFileSuffix(track, applied, click)}.${fmt === "mp3" ? "mp3" : "wav"}`;
 
   const doExport = () => {
     const req: ExportRequest = {
       original: pcm.channels,
-      drums: s.stem!.drums,
+      stems: s.stem?.stems ?? {},
+      removed: track === "original" ? [] : [...applied],
       sampleRate: info.sampleRate,
-      settings: { ...s.render, source },
+      settings: s.render,
+      track,
+      metronome: click && s.grid ? { grid: s.grid, volume: s.metronomeVolume } : null,
       format: fmt,
       bitrate: s.prefs.mp3Bitrate,
     };
@@ -49,10 +61,10 @@ export function ExportPanel() {
         <div className="grid flex-1 gap-4 sm:grid-cols-3">
           <div className="space-y-2">
             <Label htmlFor="exp-source">Track</Label>
-            <Select value={source} onValueChange={(v) => setSource(v as RenderSource)}>
+            <Select value={track} onValueChange={(v) => setTrack(v as RenderTrack)}>
               <SelectTrigger id="exp-source" className="min-h-10 w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {SOURCES.map((x) => <SelectItem key={x.id} value={x.id}>{x.label}</SelectItem>)}
+                {TRACKS.map((x) => <SelectItem key={x.id} value={x.id} disabled={x.id !== "original" && !hasResult}>{x.label}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -75,6 +87,21 @@ export function ExportPanel() {
                 {[128, 192, 256, 320].map((b) => <SelectItem key={b} value={String(b)}>{b} kbps</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+          <div className="flex items-start justify-between gap-4 sm:col-span-3">
+            <div>
+              <Label htmlFor="exp-click" className={clickAvailable ? "text-sm text-foreground" : "text-sm text-foreground opacity-50"}>Include metronome</Label>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {s.grid
+                  ? s.metronomeVolume > 0
+                    ? `Mixes a click at ${s.grid.bpm.toFixed(1)} BPM into the file, at the metronome volume (${Math.round(s.metronomeVolume * 100)}%).`
+                    : "The metronome volume is 0% — raise it in the player to include clicks."
+                  : s.tempo.state === "analysing"
+                    ? "Available once tempo detection finishes."
+                    : "Needs a tempo — type or tap one in the player's metronome controls."}
+              </p>
+            </div>
+            <Switch id="exp-click" className="mt-0.5" checked={click} disabled={!clickAvailable} onCheckedChange={setWithClick} />
           </div>
           <p className="font-mono text-xs text-muted-foreground tabular sm:col-span-3">
             {fileName} · ≈ {formatBytes(size)} · {(outRate / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} kHz

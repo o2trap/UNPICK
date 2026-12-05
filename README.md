@@ -1,13 +1,16 @@
 # DRUMLESS
 
-**Browser-based AI drum removal for drummers.** Drop in a song, DRUMLESS separates the drum kit from the mix with a real neural source-separation model running on *your* device, and you play along to the rest of the band.
+**Browser-based AI drum removal for drummers.** Drop in a song, choose what to take out (drums, bass, vocals and/or other instruments), and DRUMLESS separates it from the mix with real neural source-separation models running on *your* device. It also detects the song's tempo and gives you a metronome locked to it, so you can play along to the rest of the band.
 
 > Your music never leaves your device. All drum removal and audio processing happens locally in your browser.
 
-- **Real AI separation:** Meta's **HTDemucs v4** fine-tuned *drums* model (MIT), converted to ONNX and run with **ONNX Runtime Web**. It uses **WebGPU** where available and **multi-threaded WebAssembly** otherwise.
+- **Real AI separation:** Meta's four **HTDemucs v4** fine-tuned models (*drums*, *bass*, *vocals*, *other*; all MIT), converted to ONNX and run with **ONNX Runtime Web**. It uses **WebGPU** where available and **multi-threaded WebAssembly** otherwise.
+- **Instrument picker:** nothing is preselected; you choose one or more instruments before processing. Each model (~90 MB) is downloaded only the first time it is selected, then cached. Stems already separated for the current song are reused, so changing the selection re-applies instantly when no new model needs to run.
+- **BPM detection + metronome:** tempo and beat phase are detected from the decoded audio in a worker. Listen with or without the click (`C`), edit the BPM (type, ½×/2×, tap tempo), nudge the downbeat, and export with or without the metronome.
 - **100% client-side:** no upload endpoints, no server functions, no audio APIs, no analytics. Vercel only serves static files.
 - **MP3 / WAV / FLAC in; WAV (16/24-bit, original rate) or MP3 (128–320 kbps) out.**
-- **Studio playback:** sample-synced Original / Drumless / Drum-stem monitoring, A/B, loop regions, live drum-reduction slider, keyboard shortcuts.
+- **Studio playback:** sample-synced Original / result / removed-parts monitoring (named after what you removed, e.g. *Drumless* / *Drums only*), A/B, loop regions, live removal-amount slider, keyboard shortcuts.
+- **Installable (PWA):** add to the iPhone Home Screen so the models stay saved with the app. See [docs/PWA.md](docs/PWA.md).
 
 ---
 
@@ -38,27 +41,32 @@ File (local) ──► decode (Web Audio, at the file's own rate) ──► [mai
                           │ 7.8 s windows, 10–25 % overlap, optional shifts  │
                           │   STFT (TS) → ONNX HTDemucs → iSTFT (TS) + time   │
                           │ triangular-weight overlap-add                    │
-                          │ resample drum stem → original rate               │
+                          │ resample each stem → original rate               │
+                          │ (repeated per selected instrument, one model at  │
+                          │  a time: drums → bass → vocals → other)          │
                           └──────────────────────────────────────────────────┘
                                                                     │ transfer
-drumless = original − reduction × drums  (live in Web Audio, and in export.worker.ts)
+result = original − reduction × Σ removed stems  (live in Web Audio, and in export.worker.ts)
+
+decoded PCM ──► analysis.worker.ts: onset envelope → autocorrelation → BPM + beat phase + downbeat
+            ──► metronome clicks scheduled in Web Audio (live) / mixed into the export (optional)
 ```
 
-- The **original audio is never resampled or re-encoded**. Only the drum *estimate* is resampled back to the file's rate before subtraction, so stereo image, phase and duration are preserved exactly.
+- The **original audio is never resampled or re-encoded**. Only the stem *estimates* are resampled back to the file's rate before subtraction, so stereo image, phase and duration are preserved exactly.
 - Segmenting, centred context padding, the triangular cross-fade and the shift trick reproduce `demucs.apply.apply_model`. Chunk boundaries are click-free, and the output length matches the input to the sample.
-- Progress is driven by real work units: model bytes downloaded and segments inferred. The ETA comes from measured per-segment time.
+- Progress is driven by real work units across all selected instruments: model bytes downloaded and segments inferred. The ETA comes from measured per-segment time and download speed.
 
 Full details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## The model
+## The models
 
 | | |
 | --- | --- |
-| Model | HTDemucs v4, `htdemucs_ft` **drums** specialist (checkpoint `f7e0c4bc-ba3fe64a`) |
-| Authors / licence | Rouard, Massa, Défossez — Meta AI · **MIT** |
-| Why this model | The best open drum-separation quality (MUSDB18-HQ drums SDR ≈ 10 dB for `htdemucs_ft`). Only one of the four fine-tuned networks is needed because we only want drums. |
-| Browser format | ONNX opset 17, float16 weights → float32 compute, **90.4 MB** (2 parts) |
-| Verified | ONNX pipeline vs PyTorch Demucs: **86 dB** agreement. In-browser WASM: 55–74 dB. In-browser WebGPU: 72–98 dB vs Python ORT |
+| Models | HTDemucs v4, the four `htdemucs_ft` specialists: **drums** (`f7e0c4bc-ba3fe64a`), **bass** (`d12395a8-e57c48e6`), **vocals** (`04573f0d-f3cf25b2`), **other** (`92cfc3b6-ef3bcb9c`) |
+| Authors / licence | Rouard, Massa, Défossez — Meta AI · **MIT** (all four) |
+| Why these models | The best open separation quality (MUSDB18-HQ drums SDR ≈ 10 dB for `htdemucs_ft`). Each specialist is a separate network, so only the instruments you select are downloaded and run. |
+| Browser format | ONNX opset 17, float16 weights → float32 compute, **≈ 90.4 MB each** (2 parts), identical graph I/O (`mix`/`mag` → `<instrument>_spec`/`<instrument>_wave`) |
+| Verified | Drums ONNX pipeline vs PyTorch Demucs: **86 dB** agreement. In-browser WASM: 55–74 dB. In-browser WebGPU: 72–98 dB vs Python ORT |
 
 The Python Demucs code can't run in a browser, so the network is exported with STFT/iSTFT *outside* the graph. Those are re-implemented in TypeScript and unit-tested against PyTorch to > 100 dB. See [public/models/README.md](public/models/README.md) for the conversion pipeline (`scripts/model/`), checksums and alternative hosting.
 
@@ -76,7 +84,7 @@ All three modes run the same network; they differ in how much work they do.
 
 The app is a fully static Next.js site. There are no API routes, server actions or functions.
 
-1. Push this repository to GitHub (the two model parts are 45 MB and 43 MB, under GitHub's 100 MB hard limit).
+1. Push this repository to GitHub (each model part is at most 45 MB, under GitHub's 100 MB hard limit).
 2. In Vercel: **Add New… → Project → Import** the repository. Vercel detects Next.js; keep the defaults (`npm ci`, `npm run build`).
 3. **Deploy.** No environment variables are required.
 4. Open the deployment and check that **Settings → This device** shows *Multi-threaded WebAssembly* ✓. This confirms the COOP/COEP headers from `vercel.json` / `next.config.ts` are active.
@@ -89,7 +97,7 @@ vercel          # preview
 vercel --prod   # production
 ```
 
-**Size notes.** The static output is about 140 MB: 90 MB of model plus 45 MB of ONNX Runtime WASM (only one ~15–30 MB variant is downloaded per user). Static assets aren't subject to the serverless function size limit. If you'd rather not serve the model from Vercel, host `public/models/htdemucs-ft-drums-v1/` on any CORS-enabled static host and set `NEXT_PUBLIC_MODEL_BASE_URL` (see the models README). Inference stays local either way.
+**Size notes.** The static output is about 400 MB: 4 × 90 MB of models plus 45 MB of ONNX Runtime WASM. Users download only the models they select and one ~15–30 MB runtime variant. Static assets aren't subject to the serverless function size limit. If you'd rather not serve the model from Vercel, host the `public/models/htdemucs-ft-*-v1/` directories on any CORS-enabled static host and set `NEXT_PUBLIC_MODEL_BASE_URL` (see the models README). Inference stays local either way.
 
 ### Environment variables
 
@@ -119,12 +127,13 @@ Measured on this project's CI container (4 vCPU, **no GPU**, Chromium, multi-thr
 | Balanced | 33 s (includes first model load) | ~2.5× |
 | High Quality | 57 s | ~4.8× |
 
-A single 7.8 s inference window takes ~9.5 s on that 4-core CPU. On a typical modern laptop with WebGPU, expect much faster than real time. On phones, expect several times slower than real time. Memory: about 1–1.5 GB for a 4-minute song. DRUMLESS warns about long files and refuses tracks over 30 minutes.
+A single 7.8 s inference window takes ~9.5 s on that 4-core CPU. On a typical modern laptop with WebGPU, expect much faster than real time. On phones, expect several times slower than real time. Times are per instrument: models run one after another, so removing two instruments takes about twice as long (cached stems are reused). Memory: about 1–1.5 GB for a 4-minute song (one model is loaded at a time; each extra stem adds a copy of the song's PCM). DRUMLESS warns about long files and refuses tracks over 30 minutes.
 
 ## Limitations
 
-- Separation isn't perfect: faint cymbal wash, reverb tails or artefacts on percussive instruments can remain, especially in dense or lo-fi mixes.
-- The first run downloads 90 MB (cached afterwards; clearable in Settings). On iPhone, add DRUMLESS to the Home Screen (Share → Add to Home Screen) so the model stays saved with the app; the installed app has its own storage, so it downloads the model once more on first use there. See [docs/PWA.md](docs/PWA.md).
+- Separation isn't perfect: faint cymbal wash, reverb tails or artefacts on percussive instruments can remain, especially in dense or lo-fi mixes. "Other" (guitars, keys, synths) is the hardest stem.
+- Each instrument's first run downloads about 90 MB (cached afterwards; per-model status and clearing in Settings). On iPhone, add DRUMLESS to the Home Screen (Share → Add to Home Screen) so the models stay saved with the app; the installed app has its own storage, so it downloads each model once more on first use there. See [docs/PWA.md](docs/PWA.md).
+- Tempo detection assumes a constant tempo. Slow songs (below ~80 BPM) with busy hi-hats are sometimes detected at double tempo, and four-on-the-floor tracks without chord changes can get the downbeat wrong by a beat; use ½×/2×, tap tempo and the downbeat buttons to correct it.
 - Surround files are downmixed to stereo on import.
 - DRM-protected files and AAC/M4A/OGG aren't supported.
 
@@ -143,12 +152,14 @@ src/
   app/                 pages: / (studio), /how-it-works, /formats, /settings
   components/          layout, upload, processing, player, export, settings, ui (shadcn)
   hooks/               useAudioUpload, useAudioProcessing, useAudioPlayer, useExport, useKeyboardShortcuts
+  lib/instrument-labels.ts  instrument names, button labels, monitor names, export filename suffixes
   lib/dsp/             fft, stft (Demucs-exact), resample
-  lib/audio/           decoder, metadata, validation, chunking, reconstruction, loudness, encoder, playback engine
-  lib/separation/      model config/loader, drum extractor (overlap-add), ONNX segment runner, engine client
+  lib/audio/           decoder, metadata, validation, chunking, reconstruction, loudness, encoder, playback engine,
+                       tempo (BPM/beat detection), metronome (click synthesis + scheduling helpers)
+  lib/separation/      model config (4 stems)/loader, stem extractor (overlap-add), ONNX segment runner, engine client
   lib/storage/         model cache (Cache Storage)
-  workers/             separation.worker.ts, export.worker.ts
-public/models/         ONNX model parts + manifest
+  workers/             separation.worker.ts, export.worker.ts, analysis.worker.ts (tempo)
+public/models/         ONNX model parts + manifest (htdemucs-ft-{drums,bass,vocals,other}-v1)
 scripts/model/         export / fp16 / validate / split / fixture tools
 tests/unit, tests/e2e  vitest unit tests, Playwright real-model test
 design-system/         UI/UX Pro Max design system (MASTER.md + project overrides)

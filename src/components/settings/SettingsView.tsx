@@ -4,11 +4,12 @@ import { CheckCircle2, Cpu, HardDrive, Loader2, Trash2, XCircle, Zap } from "luc
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/studio/StudioProvider";
-import { cachedModelBytes, clearModelCache, isModelCached, storageEstimate } from "@/lib/storage/model-cache";
+import { cachedModelBytes, clearModelCache, storageEstimate } from "@/lib/storage/model-cache";
 import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
-import { DEFAULT_MODEL, QUALITY_PRESETS } from "@/lib/separation/model-config";
-import type { QualityMode } from "@/types/separation";
+import { QUALITY_PRESETS, STEM_MODELS } from "@/lib/separation/model-config";
+import { INSTRUMENTS, type QualityMode } from "@/types/separation";
+import { INSTRUMENT_LABELS, formatDownloadSize } from "@/lib/instrument-labels";
 import { cn } from "@/lib/utils";
 
 function Choice<T extends string>({ label, value, options, onChange, describe }: { label: string; value: T; options: { id: T; label: string }[]; onChange: (v: T) => void; describe?: string }) {
@@ -41,17 +42,16 @@ function Cap({ ok, label, detail }: { ok: boolean; label: string; detail?: strin
 }
 
 export function SettingsView() {
-  const { prefs, setPrefs, caps } = useStudio();
+  const { prefs, setPrefs, caps, cachedModels, refreshCachedModels } = useStudio();
   const [cache, setCache] = useState<number | null>(null);
-  const [modelSaved, setModelSaved] = useState<boolean | null>(null);
   const [quota, setQuota] = useState<{ usage: number; quota: number } | null>(null);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
   const refresh = useCallback(async () => {
     setCache(await cachedModelBytes());
-    setModelSaved(await isModelCached(DEFAULT_MODEL));
+    await refreshCachedModels();
     setQuota(await storageEstimate());
-  }, []);
+  }, [refreshCachedModels]);
   // Reads browser storage, which only exists on the client.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void refresh(); }, [refresh]);
@@ -96,24 +96,34 @@ export function SettingsView() {
 
       <Panel>
         <PanelHeader title="Model cache" icon={<HardDrive />} />
-        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="text-sm">
-            <p className="text-foreground">
-              Drum model:{" "}
-              <span className={modelSaved ? "text-success" : "text-muted-foreground"}>
-                {modelSaved === null ? "…" : modelSaved ? "saved on this device" : "not downloaded yet"}
-              </span>
-            </p>
-            <p className="mt-1 text-foreground">Cached model files: <span className="font-mono tabular">{cache === null ? "…" : formatBytes(cache)}</span></p>
+        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0 flex-1 text-sm">
+            <ul aria-label="Separation models" className="divide-y divide-border rounded-lg border border-border">
+              {INSTRUMENTS.map((id) => {
+                const saved = cachedModels?.[id];
+                return (
+                  <li key={id} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <span className="text-foreground">{INSTRUMENT_LABELS[id].label} model</span>
+                    <span className="flex items-center gap-3 text-xs">
+                      <span className="font-mono text-muted-foreground tabular">{formatDownloadSize(STEM_MODELS[id].totalBytes)}</span>
+                      <span className={saved ? "text-success" : "text-muted-foreground"}>
+                        {cachedModels === null ? "…" : saved ? "saved on this device" : "not downloaded"}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-3 text-foreground">Cached model files: <span className="font-mono tabular">{cache === null ? "…" : formatBytes(cache)}</span></p>
             {quota && <p className="mt-1 text-xs text-muted-foreground">Site storage in use: {formatBytes(quota.usage)} of {formatBytes(quota.quota)} available</p>}
-            <p className="mt-1 text-xs text-muted-foreground">Clearing frees space; the model is downloaded again (~90 MB) the next time you remove drums.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Each model (~90 MB) is downloaded only when you first remove that instrument. Clearing frees space; models are downloaded again when next needed.</p>
           </div>
           <Button variant="outline" disabled={clearing || !cache} className="min-h-10"
             onClick={async () => { setClearing(true); await clearModelCache(); await refresh(); setClearing(false); setCleared(true); }}>
-            {clearing ? <Loader2 className="animate-spin" /> : <Trash2 />} Clear cached model
+            {clearing ? <Loader2 className="animate-spin" /> : <Trash2 />} Clear all models
           </Button>
         </div>
-        {cleared && <p role="status" className="border-t border-border px-5 py-3 text-xs text-success">Model cache cleared.</p>}
+        {cleared && <p role="status" className="border-t border-border px-5 py-3 text-xs text-success">All cached models cleared.</p>}
       </Panel>
 
       <InstallPrompt variant="card" />

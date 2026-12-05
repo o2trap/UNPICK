@@ -70,33 +70,62 @@ export async function getCachedManifest<T extends CachedManifestShape = CachedMa
   }
 }
 
-/** Stores a model manifest so the cached parts can be located offline. */
+async function deleteCached(url: string): Promise<void> {
+  if (!available()) return;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.delete(url);
+  } catch {
+    /* best effort */
+  }
+}
+
+const hasParts = (m: CachedManifestShape | null | undefined): m is CachedManifestShape => Array.isArray(m?.parts) && m.parts.length > 0;
+
+/**
+ * Stores a model manifest so the cached parts can be located offline. When it replaces a
+ * manifest with different parts (a model updated in place), the parts no longer listed are
+ * deleted so Cache Storage never holds two copies of a model.
+ */
 export async function putCachedManifest(model: { path: string }, manifest: CachedManifestShape): Promise<boolean> {
+  const old = await getCachedManifest(model);
+  if (hasParts(old) && hasParts(manifest)) {
+    const keep = new Set(manifest.parts.map((p) => partUrl(model, p)));
+    for (const p of old.parts) {
+      const url = partUrl(model, p);
+      if (!keep.has(url)) await deleteCached(url);
+    }
+  }
   const bytes = new TextEncoder().encode(JSON.stringify(manifest));
   return putCached(manifestUrl(model), bytes.buffer as ArrayBuffer, "application/json");
 }
 
+/** The model manifest from the network (stored for offline use), or null when unreachable. */
+async function fetchManifest(model: { path: string }): Promise<CachedManifestShape | null> {
+  let res: Response;
+  try {
+    res = await fetch(manifestUrl(model), { cache: "no-cache" });
+  } catch {
+    return null; // offline
+  }
+  if (!res.ok) return null;
+  const manifest = (await res.json().catch(() => null)) as CachedManifestShape | null;
+  if (!hasParts(manifest)) return null;
+  await putCachedManifest(model, manifest);
+  return manifest;
+}
+
 /**
- * True only if every part listed in the model's manifest is in Cache Storage. Uses the cached
- * manifest when present (works offline); otherwise fetches it and caches it.
+ * True only if every part listed in the model's manifest is in Cache Storage. Like the model
+ * loader, it prefers the current manifest from the network (so a model updated in place is not
+ * reported as cached while the loader would download it) and uses the cached manifest only when
+ * the network copy is unavailable (offline).
  */
 export async function isModelCached(model: { path: string }): Promise<boolean> {
   if (!available()) return false;
   try {
-    let manifest = await getCachedManifest(model);
-    if (!manifest) {
-      let res: Response;
-      try {
-        res = await fetch(manifestUrl(model), { cache: "no-cache" });
-      } catch {
-        return false; // offline and no cached manifest: the parts can't be located
-      }
-      if (!res.ok) return false;
-      manifest = (await res.json()) as CachedManifestShape;
-      if (!Array.isArray(manifest?.parts) || manifest.parts.length === 0) return false;
-      await putCachedManifest(model, manifest);
-    }
-    if (!Array.isArray(manifest.parts) || manifest.parts.length === 0) return false;
+    const manifest = (await fetchManifest(model)) ?? (await getCachedManifest(model));
+    if (!hasParts(manifest)) return false; // offline and no cached manifest: the parts can't be located
     const cache = await caches.open(CACHE_NAME);
     for (const part of manifest.parts) {
       const res = await cache.match(partUrl(model, part));

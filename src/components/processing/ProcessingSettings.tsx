@@ -40,11 +40,11 @@ export function ProcessingSettings() {
   const running = !["idle", "complete", "cancelled", "error"].includes(s.processing.progress.stage);
   return (
     <Panel aria-labelledby="settings-title">
-      <PanelHeader id="settings-title" title="Drum removal controls" icon={<SlidersHorizontal />} />
+      <PanelHeader id="settings-title" title="Removal controls" icon={<SlidersHorizontal />} />
       <div className="grid gap-8 p-4 sm:p-5 lg:grid-cols-3">
         <Group title="Separation">
-          <Row label="Drum reduction" htmlFor="reduction" value={`${Math.round(r.drumReduction * 100)}%`} hint="Live: how much of the extracted drum stem is removed. Lower it to keep a little of the original kit as a guide.">
-            <Slider id="reduction" aria-label="Drum reduction" min={0} max={1} step={0.01} value={[r.drumReduction]} onValueChange={([v]) => s.setRender({ drumReduction: v })} />
+          <Row label="Removal amount" htmlFor="reduction" value={`${Math.round(r.removalAmount * 100)}%`} hint="Live: how much of the separated instruments is removed. Lower it to keep a little of the original part as a guide.">
+            <Slider id="reduction" aria-label="Removal amount" min={0} max={1} step={0.01} value={[r.removalAmount]} onValueChange={([v]) => s.setRender({ removalAmount: v })} />
           </Row>
           <div className="space-y-2">
             <span id="quality-label" className="text-sm text-foreground">Processing quality</span>
@@ -68,7 +68,7 @@ export function ProcessingSettings() {
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {QUALITY_PRESETS[s.prefs.quality].description} Speed depends on your device&apos;s GPU/CPU.
-              {s.stem && s.stem.quality !== s.prefs.quality && " Press Remove drums again to re-process with this setting."}
+              {s.stem && s.stem.quality !== s.prefs.quality && " Press the Remove button again to re-process with this setting."}
             </p>
           </div>
         </Group>

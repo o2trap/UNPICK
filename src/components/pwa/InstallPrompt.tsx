@@ -93,8 +93,9 @@ function InAppHint() {
 function Benefit({ ios }: { ios: boolean }) {
   return (
     <p className="text-sm text-muted-foreground">
-      The installed app opens full screen, works offline after your first visit, and keeps downloaded models on this device so
-      you don&apos;t have to download them again.
+      The installed app opens full screen, works offline after your first visit (each AI model is downloaded once, online, the
+      first time you remove that instrument), and keeps downloaded models on this device so you don&apos;t have to download them
+      again.
       {ios && " On iPhone and iPad the Home Screen app has its own storage, so models download once more the first time you use it there."}
     </p>
   );

@@ -4,7 +4,7 @@
 
 | Candidate | Licence | Browser feasibility | Drum quality | Decision |
 | --- | --- | --- | --- | --- |
-| **HTDemucs v4 `htdemucs_ft` drums** | MIT | Exports to ONNX once STFT/iSTFT are moved out of the graph; 42 M params; fp16 weights 90 MB | Best open model (drums SDR ≈ 10 dB on MUSDB18-HQ) | **Chosen** |
+| **HTDemucs v4 `htdemucs_ft` drums** (and since v2 of the app: bass, vocals, other — same architecture, same export) | MIT | Exports to ONNX once STFT/iSTFT are moved out of the graph; 42 M params; fp16 weights 90 MB | Best open model (drums SDR ≈ 10 dB on MUSDB18-HQ) | **Chosen** |
 | HTDemucs v4 (4-stem, non-fine-tuned) | MIT | Same graph, same size | ~0.5 dB lower on drums | Not needed: we only want drums |
 | Open-Unmix UMX-L drums | MIT | Easy ONNX (LSTM on magnitude), 113 MB per target | ~2–3 dB lower; magnitude-only masking loses phase detail | Rejected |
 | Third-party "demucs-onnx" uploads on Hugging Face | Unclear / NC | Unknown provenance | — | Rejected: we convert from the official checkpoint and verify its SHA-256 |
@@ -29,14 +29,35 @@ Constraints we checked:
 | Model inference (one window) | `lib/separation/onnx-segment.ts` |
 | Model download, verify, cache | `lib/separation/model-loader.ts`, `lib/storage/model-cache.ts` |
 | Install to home screen (PWA), service worker, persistent storage | `app/manifest.ts`, `public/sw.js`, `lib/pwa.ts`, `components/pwa/*` (see docs/PWA.md) |
-| Worker orchestration, backend choice, GPU→CPU fallback, error classification | `workers/separation.worker.ts` |
+| Model per instrument (drums/bass/vocals/other, ~90 MB each) | `lib/separation/model-config.ts` (`STEM_MODELS`) |
+| Worker orchestration (selected instruments run one after another, one model in memory), backend choice, GPU→CPU fallback, error classification | `workers/separation.worker.ts` |
+| Multi-instrument progress planning and ETA | `lib/separation/worker-protocol.ts` (`JobProgress`) |
+| Tempo / beat detection (onset envelope, autocorrelation, phase + downbeat) | `lib/audio/tempo.ts`, `workers/analysis.worker.ts`, `lib/audio/tempo-analyzer.ts` |
+| Metronome (click synthesis, beat grid edits, export mix) | `lib/audio/metronome.ts`; live scheduling in `lib/audio/playback-engine.ts` (`clicksInWindow`) |
+| Instrument picker, metronome UI, labels | `components/processing/InstrumentPicker.tsx`, `components/player/MetronomeControls.tsx`, `lib/instrument-labels.ts` |
 | Main-thread job control and cancellation | `lib/separation/separation-engine.ts`, `hooks/useAudioProcessing.ts` |
-| Reconstruction (subtract, gain, mono fold, fades, LUFS, peak ceiling) | `lib/audio/audio-reconstruction.ts`, `lib/audio/loudness.ts` |
+| Reconstruction (subtract Σ removed stems, gain, mono fold, LUFS, fades, peak ceiling, metronome clicks under the ceiling) | `lib/audio/audio-reconstruction.ts`, `lib/audio/loudness.ts` |
 | Encoding (WAV 16/24, MP3) | `lib/audio/audio-encoder.ts`, `workers/export.worker.ts`, `hooks/useExport.ts` |
 | Synced playback | `lib/audio/playback-engine.ts`, `hooks/useAudioPlayer.ts` |
-| Session state (survives navigation) | `components/studio/StudioProvider.tsx` |
+| Session state (survives navigation): selection, per-quality stem cache, applied result, tempo grid, metronome | `components/studio/StudioProvider.tsx` |
 
-Adding a model means exporting it with the same I/O contract, or adding a new segment runner, plus a `ModelConfig` entry and a model directory. The driver (`extractDrums`) is model-agnostic.
+Adding a model means exporting it with the same I/O contract, or adding a new segment runner, plus a `ModelConfig` entry and a model directory. The driver (`extractDrums`, used for every stem) is model-agnostic.
+
+## Instrument selection and the stem cache
+
+- Nothing is preselected. Every import starts with an empty selection, and the process button is disabled until at least one instrument is chosen.
+- `StudioProvider.process()` sends only the selected instruments that have no stem yet at the current quality to the worker. Results merge into the per-quality stem set. If every selected stem is already held, the worker is skipped and the result is applied instantly.
+- `applied` is what the current playback/export result removes. Changing the selection does not change playback until the user presses the process button again.
+- A run at a different quality replaces the stem set. Import and Clear drop it.
+- Each model is downloaded only when its instrument is first processed, then kept in Cache Storage. Settings lists the cache status of all four models.
+
+## Tempo and metronome
+
+1. After decoding, `analyzeTempo` mixes the PCM to mono and decimates it to ~5.5 kHz on the main thread (`downmixForTempo`; about 1/16 of a stereo 44.1/48 kHz file, so no full-size copy is made) and posts only that to a short-lived worker running `detectTempoMono`. It computes spectral-flux onset envelopes (log flux: full band, < 1.5 kHz, < 150 Hz; linear flux over 40 Hz–1 kHz and 40–150 Hz, where kick/snare/bass dominate and hi-hats barely count), then autocorrelation over 60–200 BPM with a prior centred on 120 BPM. The BPM is refined over the whole song, and the beat phase comes from the strongest grid alignment. Then come a 3:2 check, a double-time check (kick/snare energy on the off-beats as strong as on the beats), a half-time check (kick/snare only on alternate beats, with the strong beats alternating kick and snare: slow songs with 8th-note hats), a beat/off-beat check (the phase moves half a beat when the kick/snare energy is there, e.g. loud off-beat hats or reggae skanks), and a downbeat chosen from kick energy plus harmonic change. A 4-minute song takes about 0.2 s.
+2. **No invented tempo.** `detectTempo` returns `null` for empty, silent or < 3 s audio and for audio without real transients (sustained tones, drones, noise; gated on the 99th percentile of the onset envelope). The UI then says no steady beat was found, never shows "Detected", and lets the user type or tap a tempo, which creates a manual grid. The confidence is the prominence of the tempo peaks scaled down for weak transients and for near-ties between octaves or between beat and off-beat, so doubtful cases show Low/Medium.
+3. Re-importing or clearing aborts the analysis (stale-token guard). The detected grid and a user-edited copy are kept; ½×/2× (exact, never rounded), typed BPM (an unchanged field never rewrites the exact detected BPM), tap tempo and downbeat nudges edit the copy, and "Reset" restores the detected one. Tapping along during playback fits BPM *and* beat phase to the taps by least squares (song time from `engine.audiblePosition`, which subtracts the output latency), keeping the downbeat's bar position; tapping while stopped sets only the BPM.
+4. **Live:** the playback engine runs a 25 ms look-ahead scheduler (120 ms ahead, 1.6 s while the tab is hidden) that schedules click buffers on a separate gain node, mapped from song time to context time including loops and seeks. The output passes a static soft limiter (WaveShaper: exactly transparent up to 0.9 FS, smooth knee to 1.0), so music plus click is rounded off instead of hard-clipping.
+5. **Export:** with "Include metronome" (available only with a grid and a volume above 0%), the clicks are added after the music's fades and peak ceiling, each click turned down only as far as needed to keep music + click under the ceiling (`mixClicksUnderCeiling`). The click never lowers the music's level. "-click" is added to the file name.
 
 ## Signal path details
 
@@ -46,15 +67,18 @@ Adding a model means exporting it with the same I/O contract, or adding a new se
 4. **Segment** into 343 980-sample windows (stride = (1−overlap)·window). Each window is centred with real neighbouring audio as context (`TensorChunk.padded`).
 5. **Infer.** STFT → `mag` (complex-as-channels); ONNX produces `drums_spec` and `drums_wave`; drums = `drums_wave + iSTFT(drums_spec)`.
 6. **Overlap-add** with a triangular weight, normalised by the weight sum. High Quality averages two time-shifted passes.
-7. **Post-process.** De-normalise, resample the drum stem to the original rate, trim to the exact length, and average to mono for mono files.
-8. **Reconstruct:** `drumless = original − reduction × drums`. This runs live in Web Audio through two sample-locked buffer sources and gain nodes, and is rendered for export in a worker.
-9. **Export.** Output gain, then optional mono fold, then fades, then optional −14 LUFS normalisation (BS.1770-4), then a peak ceiling at −0.3 dBFS (gain is reduced, never clipped). Encoding: WAV with TPDF dither at 16-bit, or MP3 via LAME (resampled to an MPEG-1 rate when needed).
+7. **Post-process.** De-normalise, resample each stem to the original rate, trim to the exact length, and average to mono for mono files.
+8. **Reconstruct:** `result = original − reduction × Σ removed stems` (`drumless = original − reduction × drums` when only drums are removed). This runs live in Web Audio through two sample-locked buffer sources and gain nodes, and is rendered for export in a worker.
+9. **Export.** Track selection (result, removed parts or original), then optional mono fold, then output gain × optional −14 LUFS normalisation (BS.1770-4, measured before fades), then fades, then a peak ceiling at −0.3 dBFS on the music (gain is reduced, never clipped), then optional metronome clicks (faded like the music, each limited to the headroom left under the ceiling). Encoding: WAV with TPDF dither at 16-bit, or MP3 via LAME (resampled to an MPEG-1 rate when needed).
 
 ## Threading and memory
 
 - The UI thread only decodes, draws and plays. Inference, resampling, STFT, rendering and encoding all run in workers.
 - Audio moves to the worker as **transferred** `ArrayBuffer`s, not copies of copies.
 - **Cancel** terminates the worker. That stops inference immediately and frees its memory. The next run starts a new worker, and the model reloads from Cache Storage.
+- **Finished stems are never lost.** The worker posts each instrument's stem (transferred) as soon as it is done. If a later instrument fails or the job is cancelled, `SeparationError.partial` carries the finished stems and `StudioProvider.process()` merges them into the stem set at the job's quality (without applying them), so a retry only runs the missing instruments. The model-cache badges and download-size hints are refreshed after every run, whatever its outcome.
+- **ETA** = remaining windows × measured window time + remaining download bytes ÷ measured download rate + measured per-instrument load/session overhead × instruments still to load (unknown, so not shown, until each needed quantity has been measured once).
+- **Model cache status** (`isModelCached`) uses the network manifest when online, like the loader, and the cached manifest only offline. Storing a manifest whose parts changed deletes the parts it no longer lists.
 - Out-of-memory and runtime-init errors also dispose the worker, so the next attempt starts clean.
 
 ## Deployment model

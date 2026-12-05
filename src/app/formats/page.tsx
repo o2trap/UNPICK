@@ -13,6 +13,12 @@ const EXPORT = [
   ["WAV 24-bit", "Original sample rate, no dither. Best for DAWs and further editing."],
   ["MP3", "128, 192, 256 or 320 kbps CBR (LAME). Files above 48 kHz are resampled to 48 kHz, the MP3 maximum."],
 ];
+const TRACKS = [
+  ["Result", "The song with the instruments you removed taken out, e.g. song-drumless.wav, song-no-vocals.wav or song-no-drums-bass.wav."],
+  ["Removed parts", "Only what was removed: one instrument (song-drums.wav) or the sum of several (song-removed-drums-bass.wav)."],
+  ["Original", "The untouched song, re-encoded — useful with the metronome to get a click track over the full mix (song-original-click.wav)."],
+  ["+ metronome", "Any track can include the metronome at the detected (or your edited) BPM. The click is mixed in before the loudness and peak-ceiling steps, and “-click” is added to the file name."],
+];
 
 export default function Formats() {
   return (
@@ -39,6 +45,16 @@ export default function Formats() {
           <caption className="border-b border-border px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Export</caption>
           <tbody>
             {EXPORT.map(([f, n]) => (
+              <tr key={f} className="border-t border-border first:border-t-0"><th scope="row" className="w-40 px-5 py-3 font-medium text-foreground">{f}</th><td className="px-5 py-3 text-muted-foreground">{n}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
+      <Panel className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <caption className="border-b border-border px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Export tracks</caption>
+          <tbody>
+            {TRACKS.map(([f, n]) => (
               <tr key={f} className="border-t border-border first:border-t-0"><th scope="row" className="w-40 px-5 py-3 font-medium text-foreground">{f}</th><td className="px-5 py-3 text-muted-foreground">{n}</td></tr>
             ))}
           </tbody>

@@ -1,13 +1,53 @@
 /**
- * Sample-synchronised playback of the original mix and the drum stem.
+ * Sample-synchronised playback of the original mix, the separated stems and a metronome.
  *
- * Both buffers are started together on the same AudioContext clock and mixed through gains:
- *   original  -> origGain (1 | 0)
- *   drums     -> drumsGain (0 | -reduction | 1)
- * so "drumless" = original − reduction × drums is computed live, and switching between
- * Original / Drumless / Drum stem is instant and never loses the playback position.
+ * The original and every stem are started together on the same AudioContext clock and mixed
+ * through gains:
+ *   original    -> origGain (1 | 0)
+ *   stem[i]     -> stemGain[i] (0 | -reduction | 1; 0 for stems not in the removed set)
+ * so "result" = original − reduction × Σ removed stems is computed live, and switching between
+ * Original / Result / Removed is instant and never loses the playback position.
+ *
+ *   origGain + stemGains -> music (output gain) -> master (volume, mute) -> limiter -> destination | monoFold
+ *   metronome clicks     -> metroGain (metronome volume) ---^
+ *
+ * The limiter is a static soft clipper (see softLimitCurve): exactly transparent up to 0.9 FS,
+ * then a smooth knee that never exceeds 1.0, so a loud passage plus a metronome click is rounded
+ * off instead of hard-clipping at the output.
+ *
+ * Metronome clicks are scheduled with a look-ahead scheduler: every ~25 ms the next ~120 ms of
+ * song time is mapped to context time (including loop wrap-around) and each beat is played as a
+ * precomputed click AudioBuffer started at its exact context time.
  */
-export type MonitorMode = "original" | "drumless" | "drums";
+import type { Instrument, StemSet } from "@/types/separation";
+import { INSTRUMENTS } from "@/types/separation";
+import type { BeatGrid } from "@/types/tempo";
+import { beatsInRange, makeClick } from "./metronome";
+
+export type MonitorMode = "original" | "result" | "removed";
+
+/** Peak input level (FS) the output limiter maps without hard clipping. */
+export const LIMITER_RANGE = 2;
+/** Level up to which the output limiter is exactly transparent. */
+export const LIMITER_THRESHOLD = 0.9;
+
+/** Static soft-limit transfer function: identity up to the threshold, then a tanh knee to 1.0. */
+export function softLimit(x: number): number {
+  const a = Math.abs(x);
+  if (a <= LIMITER_THRESHOLD) return x;
+  const k = 1 - LIMITER_THRESHOLD;
+  return Math.sign(x) * (LIMITER_THRESHOLD + k * Math.tanh((a - LIMITER_THRESHOLD) / k));
+}
+
+/**
+ * WaveShaper curve for softLimit over inputs ±LIMITER_RANGE (fed through a 1/LIMITER_RANGE gain).
+ * The shaper interpolates linearly between points, so the identity part is reproduced exactly.
+ */
+export function softLimitCurve(points = 8193): Float32Array<ArrayBuffer> {
+  const c = new Float32Array(points);
+  for (let i = 0; i < points; i++) c[i] = softLimit(LIMITER_RANGE * (-1 + (2 * i) / (points - 1)));
+  return c;
+}
 
 export interface PlaybackState {
   playing: boolean;
@@ -17,15 +57,81 @@ export interface PlaybackState {
 
 type Listener = (s: PlaybackState) => void;
 
+/** How a running playback maps context time to song time. */
+export interface PlaybackTiming {
+  /** Context time at which song position `startOffset` plays. */
+  startCtxTime: number;
+  startOffset: number;
+  duration: number;
+  /** Loop bounds in song seconds when looping (startOffset is inside them), else null. */
+  loop: [number, number] | null;
+}
+
+export interface ScheduledClick {
+  /** Context time to start the click. */
+  when: number;
+  accent: boolean;
+  /** Song time of the beat. */
+  songTime: number;
+}
+
+/**
+ * Beats that play during the context-time window [ctxFrom, ctxTo), as context start times.
+ * Windows that tile time ([a,b), [b,c), ...) never yield the same beat twice. Beats are limited
+ * to [0, duration) and, when looping, to the loop region; beats after a wrap are placed in the
+ * next loop cycle.
+ */
+export function clicksInWindow(grid: BeatGrid, t: PlaybackTiming, ctxFrom: number, ctxTo: number): ScheduledClick[] {
+  const out: ScheduledClick[] = [];
+  const from = Math.max(ctxFrom, t.startCtxTime);
+  if (!(ctxTo > from) || !(grid.bpm > 0)) return out;
+  // "raw" = song position if the timeline never wrapped.
+  const r0 = t.startOffset + (from - t.startCtxTime);
+  const r1 = t.startOffset + (ctxTo - t.startCtxTime);
+  const toCtx = (raw: number) => t.startCtxTime + (raw - t.startOffset);
+  if (!t.loop) {
+    for (const b of beatsInRange(grid, r0, Math.min(r1, t.duration))) out.push({ when: toCtx(b.time), accent: b.accent, songTime: b.time });
+    return out;
+  }
+  const [a, end] = t.loop;
+  const L = end - a;
+  if (!(L > 0)) return out;
+  const n0 = Math.max(0, Math.floor((r0 - a) / L));
+  const n1 = Math.max(0, Math.floor((r1 - a) / L));
+  for (let n = n0; n <= n1; n++) {
+    const lo = Math.max(a, r0 - n * L);
+    const hi = Math.min(end, r1 - n * L, t.duration);
+    for (const b of beatsInRange(grid, lo, hi)) out.push({ when: toCtx(b.time + n * L), accent: b.accent, songTime: b.time });
+  }
+  return out;
+}
+
+const SCHEDULER_INTERVAL_MS = 25;
+const LOOKAHEAD_SEC = 0.12;
+/** Background tabs throttle timers to ~1 s, so schedule further ahead while hidden. */
+const HIDDEN_LOOKAHEAD_SEC = 1.6;
+
+interface StemTrack {
+  buffer: AudioBuffer;
+  gain: GainNode;
+}
+
 export class PlaybackEngine {
   private ctx: AudioContext | null = null;
   private original: AudioBuffer | null = null;
-  private drums: AudioBuffer | null = null;
+  private stems = new Map<Instrument, StemTrack>();
   private sources: AudioBufferSourceNode[] = [];
   private origGain!: GainNode;
-  private drumsGain!: GainNode;
+  private music!: GainNode;
   private master!: GainNode;
+  private limiter!: WaveShaperNode;
   private monoFold!: GainNode;
+  private metroGain!: GainNode;
+  private clickBuffers: { accent: AudioBuffer; normal: AudioBuffer } | null = null;
+  private clicks = new Set<{ src: AudioBufferSourceNode; when: number }>();
+  private schedTimer: ReturnType<typeof setInterval> | null = null;
+  /** Context time up to which clicks have been scheduled. */
+  private schedHorizon = 0;
   private startCtxTime = 0;
   private startOffset = 0;
   private _playing = false;
@@ -36,6 +142,7 @@ export class PlaybackEngine {
   private pending = false;
 
   mode: MonitorMode = "original";
+  removed: Instrument[] = [];
   reduction = 1;
   volume = 0.9;
   outputGainDb = 0;
@@ -43,9 +150,15 @@ export class PlaybackEngine {
   preserveStereo = true;
   loop = false;
   loopRegion: [number, number] | null = null;
+  beatGrid: BeatGrid | null = null;
+  metronome = false;
+  metronomeVolume = 0.6;
 
   private ensureContext(sampleRate: number): AudioContext {
     if (this.ctx && this.ctx.sampleRate === sampleRate) return this.ctx;
+    this.stopScheduler();
+    this.cancelClicks(true);
+    this.releaseStems();
     this.ctx?.close().catch(() => {});
     let ctx: AudioContext;
     try {
@@ -55,13 +168,24 @@ export class PlaybackEngine {
     }
     this.ctx = ctx;
     this.origGain = ctx.createGain();
-    this.drumsGain = ctx.createGain();
+    this.music = ctx.createGain();
     this.master = ctx.createGain();
+    this.metroGain = ctx.createGain();
+    // The shaper's curve spans inputs -1..1, so halve the signal first; the curve covers ±2 FS.
+    const limiterIn = new GainNode(ctx, { gain: 1 / LIMITER_RANGE });
+    this.limiter = new WaveShaperNode(ctx, { curve: softLimitCurve(), oversample: "none" });
+    this.master.connect(limiterIn);
+    limiterIn.connect(this.limiter);
     // A 1-channel "explicit" node downmixes to mono; the destination upmixes it to both speakers.
     this.monoFold = new GainNode(ctx, { channelCount: 1, channelCountMode: "explicit", channelInterpretation: "speakers" });
-    this.origGain.connect(this.master);
-    this.drumsGain.connect(this.master);
+    this.origGain.connect(this.music);
+    this.music.connect(this.master);
+    this.metroGain.connect(this.master);
     this.monoFold.connect(ctx.destination);
+    this.clickBuffers = {
+      accent: monoBuffer(ctx, makeClick(ctx.sampleRate, true)),
+      normal: monoBuffer(ctx, makeClick(ctx.sampleRate, false)),
+    };
     this.route();
     this.applyGains();
     return ctx;
@@ -69,37 +193,65 @@ export class PlaybackEngine {
 
   private route() {
     if (!this.ctx) return;
-    this.master.disconnect();
-    this.master.connect(this.preserveStereo ? this.ctx.destination : this.monoFold);
+    this.limiter.disconnect();
+    this.limiter.connect(this.preserveStereo ? this.ctx.destination : this.monoFold);
   }
 
   load(original: { sampleRate: number; channels: Float32Array[] }) {
     this.stop();
     const ctx = this.ensureContext(original.sampleRate);
     this.original = toBuffer(ctx, original.sampleRate, original.channels);
-    this.drums = null;
+    this.releaseStems();
     this.mode = "original";
     this.loopRegion = null;
+    this.beatGrid = null;
     this.startOffset = 0;
     this.applyGains();
     this.emit();
   }
 
-  setDrums(drums: Float32Array[] | null, sampleRate: number) {
+  private releaseStems() {
+    for (const s of this.stems.values()) s.gain.disconnect();
+    this.stems.clear();
+  }
+
+  /** Replace the separated stems (null clears them). Keeps the playback position. */
+  setStems(stems: StemSet | null, sampleRate: number) {
     if (!this.ctx) return;
     const wasPlaying = this._playing;
     const pos = this.position;
     if (wasPlaying) this.pauseInternal();
-    this.drums = drums ? toBuffer(this.ctx, sampleRate, drums) : null;
-    if (!this.drums) this.mode = "original";
+    this.releaseStems();
+    if (stems) {
+      for (const id of INSTRUMENTS) {
+        const ch = stems[id];
+        if (!ch || !ch.length || !ch[0].length) continue;
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0;
+        gain.connect(this.music);
+        this.stems.set(id, { buffer: toBuffer(this.ctx, sampleRate, ch), gain });
+      }
+    }
+    if (!this.stems.size) this.mode = "original";
     this.applyGains();
     this.startOffset = pos;
     if (wasPlaying) void this.play();
     this.emit();
   }
 
-  get hasDrums() {
-    return !!this.drums;
+  /** Instruments removed from the mix in "result" mode and soloed in "removed" mode. */
+  setRemoved(instruments: readonly Instrument[]) {
+    this.removed = INSTRUMENTS.filter((id) => instruments.includes(id));
+    this.applyGains();
+    this.emit();
+  }
+
+  get hasStems() {
+    return this.stems.size > 0;
+  }
+  /** Instruments that currently have a loaded stem. */
+  get stemInstruments(): Instrument[] {
+    return [...this.stems.keys()];
   }
   get duration() {
     return this.original?.duration ?? 0;
@@ -118,12 +270,22 @@ export class PlaybackEngine {
     return Math.min(p, this.duration);
   }
 
+  /**
+   * Song time the listener hears right now while playing (position minus the output latency),
+   * or null when stopped. Used to map taps to song time.
+   */
+  get audiblePosition(): number | null {
+    if (!this.ctx || !this._playing) return null;
+    const latency = (this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0);
+    return Math.max(0, this.position - latency);
+  }
+
   private loopBounds(): [number, number] {
     return this.loopRegion ?? [0, this.duration];
   }
 
   setMode(mode: MonitorMode) {
-    if (mode !== "original" && !this.drums) return;
+    if (mode !== "original" && !this.hasStems) return;
     this.mode = mode;
     this.applyGains();
     this.emit();
@@ -161,6 +323,21 @@ export class PlaybackEngine {
     this.emit();
   }
 
+  /** Beat grid for the metronome (song seconds). null disables clicks until a grid is set. */
+  setBeatGrid(grid: BeatGrid | null) {
+    this.beatGrid = grid;
+    this.rescheduleClicks();
+  }
+  setMetronome(on: boolean) {
+    this.metronome = on;
+    this.rescheduleClicks();
+  }
+  /** 0..1, linear (1 = clicks peak at 0.9 FS before master volume). */
+  setMetronomeVolume(v: number) {
+    this.metronomeVolume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+    this.applyGains();
+  }
+
   private applyGains() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
@@ -168,12 +345,12 @@ export class PlaybackEngine {
       g.cancelScheduledValues(t);
       g.setTargetAtTime(v, t, 0.012); // ~12 ms de-click ramp
     };
-    const o = this.mode === "drums" ? 0 : 1;
-    const d = this.mode === "original" ? 0 : this.mode === "drums" ? 1 : -this.reduction;
-    ramp(this.origGain.gain, o);
-    ramp(this.drumsGain.gain, this.drums ? d : 0);
-    const out = this.muted ? 0 : this.volume * Math.pow(10, this.outputGainDb / 20);
-    ramp(this.master.gain, out);
+    ramp(this.origGain.gain, this.mode === "removed" ? 0 : 1);
+    const removedGain = this.mode === "original" ? 0 : this.mode === "removed" ? 1 : -this.reduction;
+    for (const [id, s] of this.stems) ramp(s.gain.gain, this.removed.includes(id) ? removedGain : 0);
+    ramp(this.music.gain, Math.pow(10, this.outputGainDb / 20));
+    ramp(this.master.gain, this.muted ? 0 : this.volume);
+    ramp(this.metroGain.gain, this.metronomeVolume);
   }
 
   async play() {
@@ -207,11 +384,13 @@ export class PlaybackEngine {
       return s;
     };
     this.sources = [make(this.original, this.origGain)];
-    if (this.drums) this.sources.push(make(this.drums, this.drumsGain));
+    for (const s of this.stems.values()) this.sources.push(make(s.buffer, s.gain));
     this.sources[0].onended = () => {
       if (this._playing && !this.loop) {
         this._playing = false;
-        this.sources = [];
+        this.stopSources();
+        this.stopScheduler();
+        this.cancelClicks(true);
         this.startOffset = 0;
         this.emit();
       }
@@ -219,13 +398,13 @@ export class PlaybackEngine {
     this.startCtxTime = when;
     this.startOffset = offset;
     this._playing = true;
+    this.schedHorizon = when;
+    this.startScheduler();
     this.tick();
     this.emit();
   }
 
-  private pauseInternal() {
-    this.playToken++;
-    const pos = this.position;
+  private stopSources() {
     for (const s of this.sources) {
       s.onended = null;
       try {
@@ -236,6 +415,14 @@ export class PlaybackEngine {
       s.disconnect();
     }
     this.sources = [];
+  }
+
+  private pauseInternal() {
+    this.playToken++;
+    const pos = this.position;
+    this.stopSources();
+    this.stopScheduler();
+    this.cancelClicks(true);
     this._playing = false;
     this.startOffset = pos;
     cancelAnimationFrame(this.raf);
@@ -271,6 +458,84 @@ export class PlaybackEngine {
     else this.emit();
   }
 
+  // ---- metronome scheduling ----
+
+  private metronomeActive(): boolean {
+    return this._playing && this.metronome && !!this.beatGrid && !!this.clickBuffers;
+  }
+
+  private startScheduler() {
+    if (this.schedTimer !== null || !this.metronomeActive()) return;
+    this.scheduleClicks();
+    this.schedTimer = setInterval(this.scheduleClicks, SCHEDULER_INTERVAL_MS);
+  }
+
+  private stopScheduler() {
+    if (this.schedTimer !== null) clearInterval(this.schedTimer);
+    this.schedTimer = null;
+  }
+
+  /** Grid/metronome changed: drop clicks not yet sounding and schedule afresh from now. */
+  private rescheduleClicks() {
+    this.cancelClicks(false);
+    if (!this.ctx || !this.metronomeActive()) {
+      this.stopScheduler();
+      return;
+    }
+    this.schedHorizon = Math.max(this.startCtxTime, this.ctx.currentTime);
+    if (this.schedTimer === null) this.startScheduler();
+    else this.scheduleClicks();
+  }
+
+  private scheduleClicks = () => {
+    const ctx = this.ctx;
+    if (!ctx || !this.metronomeActive() || !this.beatGrid || !this.clickBuffers) {
+      this.stopScheduler();
+      return;
+    }
+    const now = ctx.currentTime;
+    const hidden = typeof document !== "undefined" && document.hidden;
+    const to = now + (hidden ? HIDDEN_LOOKAHEAD_SEC : LOOKAHEAD_SEC);
+    // Never schedule into the past: if the timer stalled, late beats are skipped, not played late.
+    const from = Math.max(this.schedHorizon, now);
+    if (!(to > from)) return;
+    const timing: PlaybackTiming = {
+      startCtxTime: this.startCtxTime,
+      startOffset: this.startOffset,
+      duration: this.duration,
+      loop: this.loop ? this.loopBounds() : null,
+    };
+    for (const c of clicksInWindow(this.beatGrid, timing, from, to)) {
+      const src = ctx.createBufferSource();
+      src.buffer = c.accent ? this.clickBuffers.accent : this.clickBuffers.normal;
+      src.connect(this.metroGain);
+      const entry = { src, when: c.when };
+      src.onended = () => {
+        src.disconnect();
+        this.clicks.delete(entry);
+      };
+      this.clicks.add(entry);
+      src.start(c.when);
+    }
+    this.schedHorizon = to;
+  };
+
+  /** Stop scheduled clicks: all of them, or only those that have not started sounding yet. */
+  private cancelClicks(all: boolean) {
+    const now = this.ctx?.currentTime ?? 0;
+    for (const entry of this.clicks) {
+      if (!all && entry.when <= now) continue; // let a click that is already sounding finish
+      entry.src.onended = null;
+      try {
+        entry.src.stop();
+      } catch {
+        /* not started / already stopped */
+      }
+      entry.src.disconnect();
+      this.clicks.delete(entry);
+    }
+  }
+
   private tick = () => {
     this.emit();
     if (this._playing) this.raf = requestAnimationFrame(this.tick);
@@ -293,7 +558,9 @@ export class PlaybackEngine {
 
   async dispose() {
     this.pauseInternal();
-    this.original = this.drums = null;
+    this.releaseStems();
+    this.original = null;
+    this.clickBuffers = null;
     await this.ctx?.close().catch(() => {});
     this.ctx = null;
   }
@@ -303,4 +570,8 @@ function toBuffer(ctx: AudioContext, sampleRate: number, channels: Float32Array[
   const buf = ctx.createBuffer(channels.length, channels[0].length, sampleRate);
   channels.forEach((c, i) => buf.copyToChannel(c as Float32Array<ArrayBuffer>, i));
   return buf;
+}
+
+function monoBuffer(ctx: AudioContext, data: Float32Array): AudioBuffer {
+  return toBuffer(ctx, ctx.sampleRate, [data]);
 }

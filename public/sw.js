@@ -11,7 +11,9 @@
  * the page receives and crossOriginIsolated stays true when the app is opened from cache.
  *
  * Bump SHELL_VERSION when anything under /ort/ or /encoders/ changes (those file names are not
- * content-hashed). /_next/static/* is content-hashed, so a normal deploy needs no bump.
+ * content-hashed). /_next/static/* is content-hashed, so a normal deploy needs no bump. /icons/*
+ * is not hashed either, so it is served stale-while-revalidate: a changed icon reaches returning
+ * users on their next visit without a version bump.
  */
 const SHELL_VERSION = "v1";
 const CACHE_PREFIX = "drumless-shell-";
@@ -19,7 +21,9 @@ const STATIC_CACHE = `${CACHE_PREFIX}static-${SHELL_VERSION}`;
 const PAGES_CACHE = `${CACHE_PREFIX}pages-${SHELL_VERSION}`;
 
 /** Path prefixes served cache-first. */
-const CACHE_FIRST_PREFIXES = ["/_next/static/", "/ort/", "/encoders/", "/icons/"];
+const CACHE_FIRST_PREFIXES = ["/_next/static/", "/ort/", "/encoders/"];
+/** Path prefixes served from cache immediately and refreshed in the background. */
+const REVALIDATE_PREFIXES = ["/icons/"];
 /** Never intercepted, whatever else matches. */
 const BYPASS_PREFIXES = ["/models/", "/sw.js"];
 /** Upper bound on entries in the static cache; older hashed chunks from past deploys are trimmed. */
@@ -51,6 +55,15 @@ function isCacheFirst(url) {
   return CACHE_FIRST_PREFIXES.some((p) => url.pathname.startsWith(p));
 }
 
+function isRevalidated(url) {
+  return REVALIDATE_PREFIXES.some((p) => url.pathname.startsWith(p));
+}
+
+/** Static cache entries: hashed/versioned files and icons. */
+function isStaticCached(url) {
+  return isCacheFirst(url) || isRevalidated(url);
+}
+
 /** Only complete, same-origin, non-redirected 200 responses are stored. */
 function isCacheable(response) {
   return !!response && response.status === 200 && response.type === "basic" && !response.redirected;
@@ -78,6 +91,20 @@ async function cacheFirst(request) {
     trim(STATIC_CACHE, MAX_STATIC_ENTRIES).catch(() => {});
   }
   return response;
+}
+
+async function staleWhileRevalidate(event) {
+  const cache = await caches.open(STATIC_CACHE);
+  const hit = await cache.match(event.request);
+  const refresh = fetch(event.request).then(async (response) => {
+    if (isCacheable(response)) await cache.put(event.request, response.clone());
+    return response;
+  });
+  if (hit) {
+    event.waitUntil(refresh.catch(() => {}));
+    return hit;
+  }
+  return refresh;
 }
 
 async function networkFirstPage(request, url) {
@@ -110,6 +137,8 @@ self.addEventListener("fetch", (event) => {
   }
   if (isCacheFirst(url)) {
     event.respondWith(cacheFirst(request));
+  } else if (isRevalidated(url)) {
+    event.respondWith(staleWhileRevalidate(event));
   }
   // Everything else (RSC payloads, manifest, API-less data) goes straight to the network.
 });
@@ -141,7 +170,7 @@ self.addEventListener("message", (event) => {
             if (await pagesCache.match(key)) continue;
             const res = await fetch(url.href, { credentials: "same-origin" });
             if (isCacheable(res)) await pagesCache.put(key, res);
-          } else if (isCacheFirst(url)) {
+          } else if (isStaticCached(url)) {
             if (await staticCache.match(url.href)) continue;
             const res = await fetch(url.href, { credentials: "same-origin" });
             if (isCacheable(res)) await staticCache.put(url.href, res);

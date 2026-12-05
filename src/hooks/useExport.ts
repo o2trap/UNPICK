@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExportRequest, ExportResponse } from "@/workers/export.worker";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
+import type { StemSet } from "@/types/separation";
 
 export interface ExportStatus {
   busy: { fraction: number; message: string } | null;
@@ -51,8 +52,15 @@ export function useExport() {
       } else finish({ ok: false, message: m.message });
     };
     w.onerror = () => finish({ ok: false, message: "Export failed — the browser may have run out of memory. Try MP3 or close other tabs." });
-    w.postMessage(req); // structured clone: the studio keeps its own copies
+    w.postMessage(slimRequest(req)); // structured clone: the studio keeps its own copies
   }, []);
 
   return { status, start, abort };
+}
+
+/** Only clone the stems the render will read (saves a full-length copy per unused instrument). */
+function slimRequest(req: ExportRequest): ExportRequest {
+  const stems: StemSet = {};
+  if (req.track !== "original") for (const id of req.removed) if (req.stems[id]) stems[id] = req.stems[id];
+  return { ...req, stems, metronome: req.metronome ?? null };
 }

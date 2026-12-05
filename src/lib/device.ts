@@ -42,23 +42,29 @@ export async function detectCapabilities(): Promise<DeviceCapabilities> {
 
 /**
  * Rough peak memory for a job: PCM copies on both threads (original, model-rate copy,
- * normalised copy, outputs, playback buffers ≈ 10 copies of stereo float32) plus the
- * model and runtime (~0.8 GB with WASM; partly on the GPU with WebGPU).
+ * normalised copy, overlap-add buffers, playback buffers ≈ 10 copies of stereo float32) plus one
+ * model and its runtime (~0.8 GB with WASM; partly on the GPU with WebGPU — models run one at a
+ * time, so this does not grow with the number of instruments). Every separated stem is then held
+ * at the native rate and channel count until the job ends, and again as a playback buffer on the
+ * main thread, so each stem beyond the first adds two native-length copies.
  */
-export function estimateJobMemoryBytes(durationSec: number, sampleRate: number): number {
+export function estimateJobMemoryBytes(durationSec: number, sampleRate: number, stemCount = 1, channels = 2): number {
   const stereo = durationSec * Math.max(sampleRate, 44100) * 2 * 4;
-  return stereo * 10 + 800 * 1024 * 1024;
+  const stem = durationSec * sampleRate * Math.max(1, channels) * 4;
+  const extraStems = Math.max(0, Math.round(stemCount) - 1);
+  return stereo * 10 + extraStems * stem * 2 + 800 * 1024 * 1024;
 }
 
 export type ResourceWarning = { level: "info" | "warn" | "block"; message: string } | null;
 
-export function resourceWarning(durationSec: number, sampleRate: number, caps: DeviceCapabilities | null): ResourceWarning {
-  const need = estimateJobMemoryBytes(durationSec, sampleRate);
+export function resourceWarning(durationSec: number, sampleRate: number, caps: DeviceCapabilities | null, stemCount = 1, channels = 2): ResourceWarning {
+  const need = estimateJobMemoryBytes(durationSec, sampleRate, stemCount, channels);
+  const stems = Math.max(1, Math.round(stemCount));
   const needGb = need / 1024 ** 3;
   if (durationSec > 30 * 60) return { level: "block", message: `This track is ${Math.round(durationSec / 60)} minutes long. Tracks over 30 minutes need more memory than a browser tab can safely use — please trim it first.` };
   const mem = caps?.deviceMemoryGb; // browsers cap this value at 8
   if (mem && needGb > mem * 0.5) return { level: "warn", message: `This track needs roughly ${needGb.toFixed(1)} GB of memory to process and your device reports ${mem} GB. It may fail — close other tabs or use a shorter excerpt.` };
-  if (durationSec > 12 * 60) return { level: "warn", message: `Long track (${Math.round(durationSec / 60)} min): processing will take a while and needs about ${needGb.toFixed(1)} GB of memory.` };
-  if (caps?.mobile) return { level: "info", message: "Phones and tablets can process songs, but it is much slower than a desktop and may stop if you switch apps. Keep this tab open and the screen on." };
+  if (durationSec > 12 * 60) return { level: "warn", message: `Long track (${Math.round(durationSec / 60)} min): processing will take a while${stems > 1 ? ` (${stems} models run one after another)` : ""} and needs about ${needGb.toFixed(1)} GB of memory.` };
+  if (caps?.mobile) return { level: "info", message: `Phones and tablets can process songs, but it is much slower than a desktop and may stop if you switch apps.${stems > 1 ? ` Removing ${stems} instruments runs ${stems} models one after another, so it takes about ${stems}× as long.` : ""} Keep this tab open and the screen on.` };
   return null;
 }

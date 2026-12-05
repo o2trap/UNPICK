@@ -17,6 +17,13 @@ export interface ModelConfig {
   path: string;
   inputs: { wave: string; spec: string };
   outputs: { spec: string; wave: string };
+  /**
+   * The graph was exported for low memory (head-wise attention, frequency-chunked decoder
+   * convolutions, memory-aware node order; scripts/model/reorder_graph.py). ONNX Runtime must
+   * then run it with graphOptimizationLevel "disabled": its optimiser would re-fuse and reorder
+   * the nodes (peak ≈ 2.2 GB instead of ≈ 1.2 GB) and up-cast the fp16 weights (≈ 180 MB more).
+   */
+  lowMemoryGraph?: boolean;
 }
 
 function htdemucsFt(inst: Instrument, label: string, totalBytes: number): ModelConfig & { instrument: Instrument; label: string; totalBytes: number } {
@@ -24,16 +31,17 @@ function htdemucsFt(inst: Instrument, label: string, totalBytes: number): ModelC
     instrument: inst,
     label,
     totalBytes,
-    id: `htdemucs-ft-${inst}-v1`,
+    id: `htdemucs-ft-${inst}-v2`,
     name: `HTDemucs v4 · fine-tuned ${inst} (Meta, MIT)`,
     license: "MIT",
     sampleRate: 44100,
     segmentLength: 343980, // 7.8 s, the HTDemucs training segment
     nFreqs: 2048,
     nFrames: 336,
-    path: `htdemucs-ft-${inst}-v1`,
+    path: `htdemucs-ft-${inst}-v2`,
     inputs: { wave: "mix", spec: "mag" },
     outputs: { spec: `${inst}_spec`, wave: `${inst}_wave` },
+    lowMemoryGraph: true,
   };
 }
 
@@ -41,10 +49,10 @@ export type StemModelConfig = ReturnType<typeof htdemucsFt>;
 
 /** One fine-tuned HTDemucs specialist per instrument (the four networks of `htdemucs_ft`). */
 export const STEM_MODELS: Record<Instrument, StemModelConfig> = {
-  drums: htdemucsFt("drums", "Drums", 90407897),
-  bass: htdemucsFt("bass", "Bass", 90407894),
-  vocals: htdemucsFt("vocals", "Vocals", 90407984),
-  other: htdemucsFt("other", "Other (guitars, keys, synths)", 90407901),
+  drums: htdemucsFt("drums", "Drums", 90719414),
+  bass: htdemucsFt("bass", "Bass", 90719405),
+  vocals: htdemucsFt("vocals", "Vocals", 90719426),
+  other: htdemucsFt("other", "Other (guitars, keys, synths)", 90719414),
 };
 
 export const HTDEMUCS_FT_DRUMS: ModelConfig = STEM_MODELS.drums;

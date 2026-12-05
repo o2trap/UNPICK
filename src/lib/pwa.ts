@@ -3,6 +3,7 @@
  * event, persistent-storage requests and service-worker registration. Browser-only functions
  * guard against SSR; the pure detection functions take their inputs so they can be unit-tested.
  */
+import { cachedModelSummary } from "@/lib/storage/model-cache";
 
 /** Chromium's install event (not in lib.dom). */
 export interface BeforeInstallPromptEvent extends Event {
@@ -185,6 +186,67 @@ export async function isStoragePersisted(): Promise<boolean | null> {
 // Service worker
 
 /**
+ * ONNX Runtime files the separation worker imports at runtime. ort.all uses the JSEP build for
+ * both WebGPU and WebAssembly. They never appear in the page's own resource list.
+ */
+export const ORT_RUNTIME_URLS = ["/ort/ort.all.min.mjs", "/ort/ort-wasm-simd-threaded.jsep.mjs", "/ort/ort-wasm-simd-threaded.jsep.wasm"] as const;
+/** The MP3 encoder the export worker loads at runtime (small). */
+export const ENCODER_URLS = ["/encoders/mp3.wasm"] as const;
+
+function waitForController(timeoutMs: number): Promise<boolean> {
+  if (navigator.serviceWorker.controller) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      navigator.serviceWorker.removeEventListener("controllerchange", onChange);
+      resolve(ok);
+    };
+    const onChange = () => done(true);
+    const timer = setTimeout(() => done(!!navigator.serviceWorker.controller), timeoutMs);
+    navigator.serviceWorker.addEventListener("controllerchange", onChange);
+  });
+}
+
+/**
+ * Starts each app worker once and waits until its whole module graph has loaded (it answers a
+ * "ping"), then terminates it. Run while the service worker controls the page, this stores the
+ * workers' hashed chunks, so tempo detection, separation and export also start offline in a
+ * session where they were never used online. Each worker is small; nothing else is loaded.
+ */
+export async function warmWorkerChunks(timeoutMs = 20000): Promise<void> {
+  const factories = [
+    () => new Worker(new URL("../workers/analysis.worker.ts", import.meta.url), { type: "module" }),
+    () => new Worker(new URL("../workers/separation.worker.ts", import.meta.url), { type: "module" }),
+    () => new Worker(new URL("../workers/export.worker.ts", import.meta.url), { type: "module" }),
+  ];
+  await Promise.all(
+    factories.map(
+      (make) =>
+        new Promise<void>((resolve) => {
+          let w: Worker;
+          try {
+            w = make();
+          } catch {
+            resolve();
+            return;
+          }
+          const done = () => {
+            clearTimeout(timer);
+            w.terminate();
+            resolve();
+          };
+          const timer = setTimeout(done, timeoutMs);
+          w.addEventListener("message", (e: MessageEvent<{ type?: string }>) => {
+            if (e.data?.type === "pong") done();
+          });
+          w.addEventListener("error", done);
+          w.postMessage({ type: "ping" });
+        }),
+    ),
+  );
+}
+
+/**
  * Registers /sw.js and hands it the same-origin assets this page already loaded (they were
  * fetched before the worker controlled the page), so the app opens offline after one visit.
  */
@@ -206,7 +268,15 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
           }
         });
       const page = location.origin + location.pathname;
-      target.postMessage({ type: "CACHE_URLS", urls: [page, ...resources], pages: [page] });
+      // The ONNX Runtime (~30 MB) is only stored ahead of use for people who will process offline:
+      // the installed app, or anyone who already has a separation model on this device.
+      const models = await cachedModelSummary().catch(() => null);
+      const wantsRuntime = isStandalone() || (!!models && Object.values(models).some(Boolean));
+      const runtime = [...ENCODER_URLS, ...(wantsRuntime ? ORT_RUNTIME_URLS : [])].map((u) => location.origin + u);
+      target.postMessage({ type: "CACHE_URLS", urls: [page, ...resources, ...runtime], pages: [page] });
+      // Worker chunks are fetched only when a worker starts; load them once under the service
+      // worker's control so every feature also starts offline.
+      if (await waitForController(5000)) await warmWorkerChunks();
     }
     return reg;
   } catch (err) {

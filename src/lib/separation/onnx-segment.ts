@@ -1,5 +1,5 @@
 /**
- * Runs ONE HTDemucs inference window: STFT in TypeScript -> ONNX network -> iSTFT + time branch.
+ * Runs ONE HTDemucs inference window (any single-stem specialist: drums, bass, vocals, other): STFT in TypeScript -> ONNX network -> iSTFT + time branch.
  * Mirrors scripts/model/validate.py `run_segment`, which matches PyTorch Demucs to 86 dB.
  */
 import type * as Ort from "onnxruntime-web";
@@ -30,14 +30,14 @@ export function createSegmentRunner(ort: typeof Ort, session: Ort.InferenceSessi
     const waveOut = out[model.outputs.wave];
     const s = (await specOut.getData()) as Float32Array;
     const w = (await waveOut.getData()) as Float32Array;
-    const drums: Float32Array[] = [];
+    const stem: Float32Array[] = [];
     for (let c = 0; c < 2; c++) {
       const ch = w.slice(c * L, (c + 1) * L);
       ispec(s.subarray(2 * c * plane, (2 * c + 1) * plane), s.subarray((2 * c + 1) * plane, (2 * c + 2) * plane), T, L, ch, true);
-      drums.push(ch);
+      stem.push(ch);
     }
     specOut.dispose();
     waveOut.dispose();
-    return drums;
+    return stem;
   };
 }
