@@ -1,0 +1,82 @@
+/** Min/max peak pairs for waveform drawing: [min0, max0, min1, max1, ...] over a mono fold-down. */
+export function computePeaks(channels: Float32Array[], buckets: number): Float32Array {
+  const n = channels[0]?.length ?? 0;
+  const peaks = new Float32Array(buckets * 2);
+  if (n === 0) return peaks;
+  const per = n / buckets;
+  const k = 1 / channels.length;
+  for (let b = 0; b < buckets; b++) {
+    const s = Math.floor(b * per);
+    const e = Math.max(s + 1, Math.floor((b + 1) * per));
+    let mn = Infinity, mx = -Infinity;
+    for (let i = s; i < e && i < n; i++) {
+      let v = 0;
+      for (const ch of channels) v += ch[i];
+      v *= k;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    peaks[2 * b] = mn === Infinity ? 0 : mn;
+    peaks[2 * b + 1] = mx === -Infinity ? 0 : mx;
+  }
+  return peaks;
+}
+
+/** original - amount * drums, per channel (the core "drumless = mix - drum stem" step). */
+export function subtractStem(original: Float32Array[], stem: Float32Array[], amount: number): Float32Array[] {
+  return original.map((ch, c) => {
+    const s = stem[c] ?? stem[0];
+    const out = new Float32Array(ch.length);
+    for (let i = 0; i < ch.length; i++) out[i] = ch[i] - amount * s[i];
+    return out;
+  });
+}
+
+export function peakOf(channels: Float32Array[]): number {
+  let p = 0;
+  for (const ch of channels) for (let i = 0; i < ch.length; i++) { const a = Math.abs(ch[i]); if (a > p) p = a; }
+  return p;
+}
+
+export function dbToGain(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+export function formatTime(sec: number): string {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+/** Peaks of (a·original + b·stem) folded to mono, without allocating the mixed signal. */
+export function computeMixPeaks(original: Float32Array[], stem: Float32Array[], a: number, b: number, buckets: number): Float32Array {
+  const n = original[0]?.length ?? 0;
+  const peaks = new Float32Array(buckets * 2);
+  if (n === 0) return peaks;
+  const per = n / buckets;
+  const nc = original.length;
+  const k = 1 / nc;
+  for (let bk = 0; bk < buckets; bk++) {
+    const s = Math.floor(bk * per);
+    const e = Math.min(n, Math.max(s + 1, Math.floor((bk + 1) * per)));
+    let mn = Infinity, mx = -Infinity;
+    for (let i = s; i < e; i++) {
+      let v = 0;
+      for (let c = 0; c < nc; c++) v += a * original[c][i] + b * (stem[c] ?? stem[0])[i];
+      v *= k;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    peaks[2 * bk] = mn === Infinity ? 0 : mn;
+    peaks[2 * bk + 1] = mx === -Infinity ? 0 : mx;
+  }
+  return peaks;
+}
