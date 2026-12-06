@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Hand, Loader2, Metronome, Rot
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { fitTaps, gridFromTaps, MAX_METRONOME_BPM, METER_CHOICES, MIN_METRONOME_BPM, shiftDownbeat, withBeatsPerBar, withBpm } from "@/lib/audio/metronome";
+import { changeMeter, fitTaps, gridFromTaps, MAX_METRONOME_BPM, METER_CHOICES, MIN_METRONOME_BPM, shiftDownbeat, withBpm, type MeterUndo } from "@/lib/audio/metronome";
 import { MANUAL_BEAT_GRID } from "@/lib/audio/tempo";
 import type { BeatGrid, TempoStatus } from "@/types/tempo";
 import { cn } from "@/lib/utils";
@@ -88,6 +88,7 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
   /** Wall-clock (performance.now() / 1000) and song time (null when not playing) of each tap. */
   const taps = useRef<{ wall: number; song: number | null }[]>([]);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const meterUndo = useRef<MeterUndo | null>(null);
 
   useEffect(() => () => {
     if (tapTimer.current) clearTimeout(tapTimer.current);
@@ -164,6 +165,15 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
         onGridChange(next);
       }
     }
+  };
+
+  const setMeter = (n: number) => {
+    if (!grid) return;
+    // Keeps the downbeat of the bar being played (or the first bar when stopped); switching
+    // straight back restores the previous grid exactly.
+    const r = changeMeter(grid, n, getSongTime?.() ?? 0, meterUndo.current);
+    meterUndo.current = r.undo;
+    if (r.grid !== grid) onGridChange(r.grid);
   };
 
   const scale = (factor: number) => {
@@ -306,15 +316,16 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
         </div>
 
         <div className="flex items-center gap-1" role="group" aria-label="Beats per bar">
+          <span className="hidden text-xs text-muted-foreground sm:inline">Meter</span>
           {METER_CHOICES.map((n) => (
             <button
               key={n}
               type="button"
-              className={cn(smallBtn, grid?.beatsPerBar === n && "border-[#8b5cf6] text-[#c4b5fd]")}
+              className={cn(smallBtn, grid?.beatsPerBar === n && "border-[#8b5cf6] bg-[#8b5cf6]/15 text-[#c4b5fd] hover:bg-[#8b5cf6]/25")}
               disabled={!usable}
               aria-pressed={grid?.beatsPerBar === n}
-              aria-label={`${n} beats per bar`}
-              onClick={() => grid && onGridChange(withBeatsPerBar(grid, n))}
+              aria-label={`${n}/4 (${n} beats per bar)`}
+              onClick={() => setMeter(n)}
             >
               {n}/4
             </button>

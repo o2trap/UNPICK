@@ -28,7 +28,8 @@
  *     a full-band + kick/snare envelope; the final BPM and phase are the least-squares constant
  *     grid through the tracked beats.
  *  7. Meter: 3 beats per bar when kick, kick/snare, chord and bass changes repeat clearly more
- *     every 3 (and 6) beats than every 4 (and 8); otherwise 4.
+ *     every 3 (and 6) beats than every 4 (and 8), counting only series that vary by more than
+ *     frame-grid ripple (and chord/bass only for pitched material); otherwise 4.
  *  8. Downbeat: beat-synchronous chroma (1024-point STFT, per-beat median) and onset features,
  *     scored per bar position with weights fitted on GTZAN: chord changes on 1 (or just before),
  *     kick on 1, no bass move on 2, backbeat on 2 and 4.
@@ -36,9 +37,13 @@
  *     octave or off-beat near-ties.
  * Baseline (comb + hand octave rules + fold phase + kick/chord downbeat) -> this, on the
  * held-out GTZAN split (500 clips, never tuned on; dev split in brackets): tempo within 4%
- * .704 -> .756 (.713 -> .791), allowing x2/x3 octave errors .880 -> .940 (.896 -> .940), beat
- * F-measure .724 -> .832 (.735 -> .842), downbeat F-measure .340 -> .580 (.373 -> .672), clips
- * without a tempo 18 -> 0 (19 -> 0).
+ * .704 -> .758 (.713 -> .793), allowing x2/x3 octave errors .880 -> .938 (.896 -> .940), beat
+ * F-measure .724 -> .831 (.735 -> .844), downbeat F-measure .340 -> .580 (.373 -> .671), clips
+ * without a tempo 18 -> 0 (19 -> 0). GTZAN's exact sample alignment flatters these: averaged over
+ * copies shifted by 0/5/13/26/50 ms (eval.mjs --offsets, as decoder delays and leading silence
+ * shift real files) the held-out figures are .702 -> .750, .884 -> .939, .725 -> .824,
+ * .348 -> .581 (dev .712 -> .775, .892 -> .939, .729 -> .829, .366 -> .646). Older figures in the
+ * comments below are unshifted dev scores at the time of each change.
  */
 import { FFT } from "@/lib/dsp/fft";
 import type { BeatGrid } from "@/types/tempo";
@@ -489,6 +494,23 @@ function sumAtBeats(e: Float32Array, start: number, period: number, m: number, j
 }
 
 /**
+ * sumAtBeats averaged over the start shifted by -half, 0 and +half a frame (OCT_JITTER). The ±1
+ * frame window around Math.round(pos) jumps a whole frame when the audio moves by a fraction of
+ * one, and the octave features (ratios of these sums, some behind steep hinges) flipped the tempo
+ * octave when a song was shifted by a few ms (as a decoder delay or leading silence does).
+ * GTZAN averaged over 0/5/13/26/50 ms offsets (eval.mjs --offsets), Acc1 / clip-offsets whose
+ * BPM changed vs offset 0: dev .770 / 171 -> .775 / 158, held out .744 / 222 -> .750 / 196;
+ * unshifted dev Acc1 .791 -> .793, BeatF .842 -> .844, DownF .672 -> .671. Shifts of ±0.25 frame
+ * added (5 points) .775 / 160; ±0.5 and ±1 .772 / 143; ±0.75 in quarter frames .771 / 148.
+ */
+const OCT_JITTER = [-0.5, 0, 0.5];
+function sumAtBeatsJ(e: Float32Array, start: number, period: number, m: number, j: number): number {
+  let s = 0;
+  for (const d of OCT_JITTER) s += sumAtBeats(e, start + d, period, m, j);
+  return s / OCT_JITTER.length;
+}
+
+/**
  * Dynamic-programming beat tracker (Ellis 2007): the beat sequence maximising onset strength at
  * the beats minus a penalty for inter-beat intervals that deviate from `period` (log-ratio
  * squared, weighted by `tightness`). Returns beat positions in frames (ascending).
@@ -702,6 +724,23 @@ const METER_TRIPLE_MIN = 0.3;
  * 24 beats = 6 bars of 4, about 10 s at 140 BPM. Dev DownF unchanged.
  */
 const METER_MIN_BEATS = 24;
+/**
+ * Coefficient of variation (sd / mean) of a per-beat series below which its tripleVsDuple is 0
+ * and from which it counts fully (linear in between). Frame-grid ripple on identical beats:
+ * 0.05-0.09; the waltz test grooves' kick and kick/snare series 0.5-1.2. With 4/4 kick-only and
+ * house grooves at 22.05/32/44.1/48/96 kHz x 70-168 BPM (160 signals) and waltzes at 44.1/48 kHz
+ * (32): 4/4 called 3/4 18 -> 0 (with the tonal gate and METER_NOVELTY_MIN), waltzes 32/32 before
+ * and after. GTZAN dev (all metrics) unchanged for 0.1/0.2, 0.15/0.3 and 0.2/0.4.
+ */
+const METER_CV_NONE = 0.15;
+const METER_CV_FULL = 0.3;
+/**
+ * Mean chroma / bass-chroma novelty (1-beat windows) below which a series has no meter evidence:
+ * identical kicks or clicks 0.0000-0.0007 (0.013 once), every 4th GTZAN dev clip >= 0.003 (chord)
+ * and >= 0.03 (bass). A click track at 150 BPM / 48 kHz otherwise read as 3/4 from bass-chroma
+ * ripple that follows the 3-beat cycle of the beats against the 512-sample chroma hop.
+ */
+const METER_NOVELTY_MIN = 0.002;
 /** Chroma peakiness (see chromaPeakiness) below which / from which harmonic evidence is ignored / fully used. */
 const CHROMA_PEAK_NONE = 1.3;
 const CHROMA_PEAK_FULL = 1.5;
@@ -751,7 +790,9 @@ function downbeat(x: Float32Array, rate: number, env: Envelopes, phaseFrames: nu
 
   let m = BEATS_PER_BAR;
   {
-    const ts = [kick, beatPeaks(env.lin, first, period, nBeats), profileNovelty(lc, nBeats, 1), bass1].map((v) => tripleVsDuple(v));
+    // Chord and bass changes count only for pitched material (tonalGate, as for the downbeat): the
+    // chroma of a click or kick track is noise whose novelty can repeat with the chroma frame grid.
+    const ts = [tripleVsDuple(kick), tripleVsDuple(beatPeaks(env.lin, first, period, nBeats)), tonalGate * tripleVsDuple(profileNovelty(lc, nBeats, 1), METER_NOVELTY_MIN), tonalGate * tripleVsDuple(bass1, METER_NOVELTY_MIN)];
     const t = ts.reduce((a, b) => a + b, 0) / ts.length;
     if (diag) diag.meterTriple = t;
     if (t > METER_TRIPLE_MIN && nBeats >= METER_MIN_BEATS) m = 3;
@@ -784,20 +825,30 @@ function downbeat(x: Float32Array, rate: number, env: Envelopes, phaseFrames: nu
 
 /**
  * How much more a per-beat series repeats every 3 (and 6) beats than every 4 (and 8): the sum
- * of its normalised autocorrelations r3 + r6 - r4 - r8.
+ * of its normalised autocorrelations r3 + r6 - r4 - r8, scaled down when the series hardly varies
+ * (coefficient of variation below METER_CV_FULL, see METER_CV_NONE). The correlations alone are scale-free, so a
+ * few percent of ripple counts as much as real accents: identical kicks on every beat, with a
+ * beat period near a whole number of frames / 3 (120 and 150 BPM at 48 kHz, 100/124 at 44.1 kHz),
+ * land on the frame grid at 3 recurring sub-frame offsets and their envelope peaks repeat every
+ * 3 beats (CV ~0.06; meterTriple up to 3 on a plain click track). Real accents: CV 0.5-1.2.
+ * Series whose mean is below minMean are ignored (chroma novelty of identical beats is ~0, so
+ * its CV is meaningless; see METER_NOVELTY_MIN).
  */
-function tripleVsDuple(v: Float64Array): number {
+function tripleVsDuple(v: Float64Array, minMean = 0): number {
   let n = 0, s1 = 0, s2 = 0;
   for (const y of v) if (Number.isFinite(y)) { n++; s1 += y; s2 += y * y; }
   if (n < 2) return 0;
   const mu = s1 / n, sd = Math.sqrt(Math.max(0, s2 / n - mu * mu));
   if (!(sd > 1e-12)) return 0;
+  const size = clamp01((sd / Math.max(Math.abs(mu), 1e-12) - METER_CV_NONE) / (METER_CV_FULL - METER_CV_NONE));
+  if (minMean > 0 && !(mu >= minMean)) return 0;
+  if (!(size > 0)) return 0;
   const r = (lag: number) => {
     let a = 0, c = 0;
     for (let b = 0; b + lag < v.length; b++) if (Number.isFinite(v[b]) && Number.isFinite(v[b + lag])) { a += (v[b] - mu) * (v[b + lag] - mu); c++; }
     return c ? a / c / (sd * sd) : 0;
   };
-  return r(3) + r(6) - r(4) - r(8);
+  return size * (r(3) + r(6) - r(4) - r(8));
 }
 
 /** Per-beat 12-d profiles, each scaled to its maximum and log-compressed (log(1 + 20 v/max)). */
@@ -968,12 +1019,20 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   // Need a few beats at least. floor(): downmixForTempo floors the length, so exactly 3 s of audio
   // arrives a fraction of a sample short of rate * 3.
   if (!(rate > 0) || x.length < Math.floor(rate * 3)) return null;
-  let peak = 0;
+  let peak = 0, bad = 0;
   for (let i = 0; i < x.length; i++) {
     const a = Math.abs(x[i]);
     if (a > peak) peak = a;
+    else if (!(a <= peak)) bad++; // NaN (Infinity is caught below)
   }
-  if (!(peak > 1e-4)) return null; // silence (or NaN input)
+  if (bad || peak === Infinity) {
+    // A stray NaN/Infinity sample would make the RMS (hence the whole `tempo` envelope) NaN and
+    // silently disable the tempogram and comb steps. Analyse a copy with those samples zeroed.
+    x = x.map((v) => (Number.isFinite(v) ? v : 0));
+    peak = 0;
+    for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
+  }
+  if (!(peak > 1e-4)) return null; // silence (or all-NaN input)
 
   const env = onsetEnvelopes(x, rate);
   const { full, tempo, low, lin, linLow, frameRate } = env;
@@ -1111,12 +1170,12 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   // Kick/snare only on alternate beats of T, and those strong beats alternate between a kick and a
   // snare (similar 40 Hz–1 kHz energy, different < 150 Hz energy): T is twice a backbeat tempo.
   const backbeatAtHalf = (ks: Float32Array, ke: Float32Array, ph: number, p: number) => {
-    const a = sumAtBeats(ks, ph, p, 2, 0), b = sumAtBeats(ks, ph, p, 2, 1);
+    const a = sumAtBeatsJ(ks, ph, p, 2, 0), b = sumAtBeatsJ(ks, ph, p, 2, 1);
     const strong = a >= b ? 0 : 1;
     let alt = 0;
     for (const m of [4, 8]) {
-      const lr = ratio(sumAtBeats(ks, ph, p, m, strong), sumAtBeats(ks, ph, p, m, strong + m / 2));
-      const kr = ratio(sumAtBeats(ke, ph, p, m, strong), sumAtBeats(ke, ph, p, m, strong + m / 2));
+      const lr = ratio(sumAtBeatsJ(ks, ph, p, m, strong), sumAtBeatsJ(ks, ph, p, m, strong + m / 2));
+      const kr = ratio(sumAtBeatsJ(ke, ph, p, m, strong), sumAtBeatsJ(ke, ph, p, m, strong + m / 2));
       alt = Math.max(alt, lr * (1 - kr));
     }
     return (1 - ratio(a, b)) * alt;
@@ -1149,14 +1208,14 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
       const fu = full.subarray(a, a + octLen), ke = kickEnv.subarray(a, a + octLen), ks = kickSnare.subarray(a, a + octLen);
       fold(fu, p, hist);
       const ph = refinedPhase(hist, peakOf(hist).bin) * p;
-      const onFull = sumAtBeats(fu, ph, p, 1, 0);
+      const onFull = sumAtBeatsJ(fu, ph, p, 1, 0);
       // Off-beat onsets half a beat after the beat, or two thirds of a beat after it (swung 8ths);
       // with only the half-beat position, swing at the tapped tempo looked like a beat with no
       // subdivision and lost to half tempo.
-      const offFull = Math.max(ratio(onFull, sumAtBeats(fu, ph + p / 2, p, 1, 0)), ratio(onFull, sumAtBeats(fu, ph + (2 * p) / 3, p, 1, 0)));
-      const kickAlt = ratio(sumAtBeats(ke, ph, p, 2, 0), sumAtBeats(ke, ph, p, 2, 1));
-      const ksOff = ratio(sumAtBeats(ks, ph, p, 1, 0), sumAtBeats(ks, ph + p / 2, p, 1, 0));
-      const kickOff = ratio(sumAtBeats(ke, ph, p, 1, 0), sumAtBeats(ke, ph + p / 2, p, 1, 0));
+      const offFull = Math.max(ratio(onFull, sumAtBeatsJ(fu, ph + p / 2, p, 1, 0)), ratio(onFull, sumAtBeatsJ(fu, ph + (2 * p) / 3, p, 1, 0)));
+      const kickAlt = ratio(sumAtBeatsJ(ke, ph, p, 2, 0), sumAtBeatsJ(ke, ph, p, 2, 1));
+      const ksOff = ratio(sumAtBeatsJ(ks, ph, p, 1, 0), sumAtBeatsJ(ks, ph + p / 2, p, 1, 0));
+      const kickOff = ratio(sumAtBeatsJ(ke, ph, p, 1, 0), sumAtBeatsJ(ke, ph + p / 2, p, 1, 0));
       const w = [
         kickAlt,
         offFull,

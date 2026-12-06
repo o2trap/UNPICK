@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { detectTempo, detectTempoMono, downmixForTempo } from "@/lib/audio/tempo";
-import { beatsInRange, fitTaps, gridFromTaps, makeClick, mixClicks, shiftDownbeat, withBeatsPerBar, withBpm } from "@/lib/audio/metronome";
+import { beatsInRange, changeMeter, fitTaps, gridFromTaps, makeClick, mixClicks, shiftDownbeat, withBeatsPerBar, withBpm } from "@/lib/audio/metronome";
 import type { BeatGrid } from "@/types/tempo";
 
 /** Deterministic PRNG so the synthetic signals are reproducible. */
@@ -194,6 +194,22 @@ describe("detectTempo", () => {
     expect(detectTempo([new Float32Array(44100 * 5)], 0)).toBeNull();
   });
 
+  it("ignores stray NaN / Infinity samples instead of losing the tempogram", () => {
+    const clean = beatTrack(120, 0.25, 20, 44100, 1)[0];
+    const ref = detectTempo([clean], 44100)!;
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      const x = clean.slice();
+      x[5000] = bad;
+      x[300000] = bad;
+      const g = detectTempo([x], 44100)!;
+      expect(g).not.toBeNull();
+      expect(Math.abs(g.bpm - ref.bpm)).toBeLessThan(0.05);
+      expect(Math.abs(g.firstBeat - ref.firstBeat)).toBeLessThan(0.005);
+      expect(g.confidence).toBeCloseTo(ref.confidence, 1);
+    }
+    expect(detectTempo([new Float32Array(44100 * 10).fill(NaN)], 44100)).toBeNull();
+  });
+
   it("reports no tempo for beatless audio: sustained tones, drones and white noise", () => {
     const sr = 44100;
     const tone = (f: number, rate: number, sec: number, amp: number) => new Float32Array(rate * sec).map((_, i) => amp * Math.sin((2 * Math.PI * f * i) / rate));
@@ -317,6 +333,47 @@ describe("detectTempo", () => {
       expect(Math.abs(g.bpm - 95)).toBeLessThanOrEqual(0.5);
     });
 
+    // Identical kicks on every beat carry no meter. When the beat period is near a whole number
+    // of frames / 3 (120 and 150 BPM at 48 kHz, 100 and 124 at 44.1 kHz) the kicks fall on the
+    // frame grid at 3 recurring sub-frame offsets, and the few % of ripple that leaves in the
+    // per-beat envelope peaks used to read as a 3-beat bar.
+    it("kicks on every beat and four-on-the-floor stay in 4 at frame-aligned periods", () => {
+      const fourOnFloor: Pattern = (s) => [s % 4 === 0 ? 0.8 : 0, s === 4 || s === 12 ? 0.5 : 0, s % 4 === 2 ? 0.35 : 0];
+      const kicks = (bpm: number, sec: number, sr: number) => {
+        const r = rng(3);
+        const m = new Float32Array(Math.round(sec * sr));
+        for (let i = 0; i < m.length; i++) m[i] = 0.002 * (r() * 2 - 1);
+        for (let t = GROOVE_START; t < sec; t += 60 / bpm) addKick(m, sr, Math.round(t * sr), 0.8);
+        return [m];
+      };
+      for (const [sr, bpm] of [[48000, 120], [48000, 150], [44100, 100], [44100, 124]]) {
+        const k = detectTempo(kicks(bpm, 45, sr), sr)!;
+        expect(Math.abs(k.bpm - bpm)).toBeLessThanOrEqual(0.5);
+        expect(k.beatsPerBar).toBe(4);
+        expect(detectTempo(groove(bpm, 45, fourOnFloor, bpm, sr), sr)!.beatsPerBar).toBe(4);
+      }
+    });
+
+    it("the same groove shifted by a few ms gives the same tempo and meter", () => {
+      const backbeat: Pattern = (s) => [s === 0 || s === 8 ? 0.8 : 0, s === 4 || s === 12 ? 0.6 : 0, s % 2 === 0 ? 0.3 : 0];
+      const halfTime: Pattern = (s) => [s === 0 ? 0.8 : 0, s === 8 ? 0.6 : 0, s % 2 === 0 ? 0.35 : 0];
+      for (const [bpm, pattern] of [[95, backbeat], [140, backbeat], [72, halfTime]] as const) {
+        const [x] = groove(bpm, 30, pattern, bpm);
+        const ref = detectTempo([x], 44100)!;
+        for (const ms of [1, 5, 26]) {
+          const n = Math.round((ms / 1000) * 44100);
+          const y = new Float32Array(x.length + n);
+          y.set(x, n);
+          const g = detectTempo([y], 44100)!;
+          expect(Math.abs(g.bpm - ref.bpm)).toBeLessThanOrEqual(0.1);
+          expect(g.beatsPerBar).toBe(ref.beatsPerBar);
+          // The grid moves with the audio.
+          const d = (((g.firstBeat - n / 44100 - ref.firstBeat) % (60 / g.bpm)) + 60 / g.bpm) % (60 / g.bpm);
+          expect(Math.min(d, 60 / g.bpm - d)).toBeLessThan(0.01);
+        }
+      }
+    });
+
     it("a slow sine sweep has no tempo", () => {
       const sr = 44100, sec = 30;
       const x = new Float32Array(sr * sec);
@@ -415,7 +472,27 @@ describe("metronome", () => {
     expect(w.confidence).toBe(0.8);
     expect(w.firstBeat).toBeCloseTo(0.2, 9); // 1.7 s mod a 1.5 s bar: same downbeat, normalised
     expect(withBeatsPerBar(g, 4)).toBe(g);
-    expect(withBeatsPerBar(w, 4).firstBeat).toBeCloseTo(0.2, 9);
+    // The anchor picks which downbeat survives: the one of the bar containing it.
+    const accents = (x: BeatGrid, from: number, to: number) => beatsInRange(x, from, to).filter((b) => b.accent).map((b) => +b.time.toFixed(6));
+    expect(accents(withBeatsPerBar(g, 3, 6.5), 5, 7)).toContain(5.7); // 4/4 downbeats 1.7, 3.7, 5.7, 7.7
+    expect(accents(withBeatsPerBar(g, 3, 7.69), 5, 7)).toContain(5.7);
+    expect(accents(withBeatsPerBar(g, 3, 7.7), 7, 9)).toContain(7.7);
+  });
+
+  it("changeMeter: 4/4 -> 3/4 -> 4/4 restores the original downbeat", () => {
+    const g: BeatGrid = { bpm: 120, firstBeat: 1.7, beatsPerBar: 4, confidence: 0.8 };
+    const a = changeMeter(g, 3, 0, null);
+    expect(a.grid.beatsPerBar).toBe(3);
+    const b = changeMeter(a.grid, 4, 0, a.undo);
+    expect(b.grid).toBe(g); // withBeatsPerBar alone would give firstBeat 0.2: a beat early
+    expect(b.undo).toBeNull();
+    // An edit in between (here the BPM) means there is nothing to restore.
+    const edited = withBpm(a.grid, 100);
+    const c = changeMeter(edited, 4, 0, a.undo);
+    expect(c.grid.beatsPerBar).toBe(4);
+    expect(c.grid.bpm).toBe(100);
+    // Pressing the current meter changes nothing.
+    expect(changeMeter(g, 4, 0, null).grid).toBe(g);
   });
 
   it("shiftDownbeat moves the accent by whole beats", () => {

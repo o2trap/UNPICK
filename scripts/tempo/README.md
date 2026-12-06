@@ -8,11 +8,18 @@ downbeat annotations. Nothing here ships with the app.
 ```bash
 bash scripts/tempo/get-data.sh          # ~1.2 GB into scripts/tempo/.data (git-ignored)
 node scripts/tempo/eval.mjs app test    # score the app's detector on the held-out clips
+node scripts/tempo/eval.mjs app dev --offsets=0,5,13,26,50   # averaged over shifted copies (tune on this)
 ```
 
 - `dev` = even-numbered clips: every constant was chosen here.
 - `test` = odd-numbered clips: held out, only used to confirm.
 - `eval.mjs <file.ts>` scores any file with the same `detectTempo` export (for experiments).
+- `--offsets=<ms,...>` runs every clip once per offset with that much silence prepended (the
+  grid is shifted back before scoring) and averages the metrics; `unstable` counts clip-offset
+  pairs whose BPM differs by more than 4% from the first offset. GTZAN's exact sample alignment
+  flatters the detector by 1-2 points of Acc1: real files arrive shifted by a decoder delay or
+  leading silence, which moves the audio against the 11.6 ms analysis frames, and near-tie octave
+  and meter decisions can flip. Use the offset average for tuning decisions.
 - jazz.00054 is a corrupt file and is skipped (998 clips).
 
 Metrics: **Acc1** BPM within 4% of the annotation; **Acc2** also counting x2, x1/2, x3, x1/3;
@@ -24,11 +31,27 @@ Metrics: **Acc1** BPM within 4% of the annotation; **Acc2** also counting x2, x1
 | detector | split | Acc1 | Acc2 | BeatF | DownF | none |
 |---|---|---|---|---|---|---|
 | previous | dev | .713 | .896 | .735 | .373 | 19 |
-| **current** | dev | **.791** | **.940** | **.842** | **.672** | 0 |
+| **current** | dev | **.793** | **.940** | **.844** | **.671** | 0 |
 | previous | test | .704 | .880 | .724 | .340 | 18 |
-| **current** | test | **.756** | **.940** | **.832** | **.580** | 0 |
+| **current** | test | **.758** | **.938** | **.831** | **.580** | 0 |
 
-Held-out per genre (Acc1 / BeatF / DownF), previous -> current:
+Averaged over offsets of 0/5/13/26/50 ms (`--offsets=0,5,13,26,50`; unstable = of 2000 / 2000
+shifted clip copies, the BPM changed by more than 4% from the unshifted clip):
+
+| detector | split | Acc1 | Acc2 | BeatF | DownF | none | unstable |
+|---|---|---|---|---|---|---|---|
+| previous | dev | .712 | .892 | .729 | .366 | 19 | 106 |
+| **current** | dev | **.775** | **.939** | **.829** | **.646** | 0 | 158 |
+| previous | test | .702 | .884 | .725 | .348 | 18 | 127 |
+| **current** | test | **.750** | **.939** | **.824** | **.581** | 0 | 196 |
+
+The current detector's octave and meter decisions flip under small shifts more often than the
+previous one's (its fitted octave score has steeper terms), though it is more accurate at every
+offset. Averaging the octave features over +-half a frame cut the flips from 171 / 222 to
+158 / 196; refitting the octave weights on shifted copies did not help (in-sample, 1912 -> 1926
+of 2490 dev decisions).
+
+Held-out per genre (Acc1 / BeatF / DownF, unshifted, as of commit 180a0e7), previous -> current:
 
 | genre | previous | current |
 |---|---|---|

@@ -87,12 +87,37 @@ export function gridFromTaps(times: readonly number[], base: BeatGrid | null): B
 /** Beats per bar the metronome can be set to (the detector reports 3 or 4). */
 export const METER_CHOICES = [3, 4] as const;
 
-/** Change the meter (beats per bar), keeping the BPM and the current downbeat. */
-export function withBeatsPerBar(grid: BeatGrid, beatsPerBar: number): BeatGrid {
+/**
+ * Change the meter (beats per bar), keeping the BPM and one downbeat: the downbeat of the bar
+ * that contains `anchor` (song seconds, e.g. the playhead), or the next one if that bar starts
+ * before 0 (so the default anchor 0 keeps the first downbeat of the song).
+ */
+export function withBeatsPerBar(grid: BeatGrid, beatsPerBar: number, anchor = 0): BeatGrid {
   const bpb = Math.max(1, Math.round(beatsPerBar));
   if (!Number.isFinite(bpb) || bpb === grid.beatsPerBar) return grid;
+  const bar = barLength(grid);
+  const at = Number.isFinite(anchor) ? anchor : 0;
+  let keep = grid.firstBeat + Math.floor((at - grid.firstBeat) / bar + 1e-9) * bar;
+  if (keep < 0) keep += bar; // a bar starting before the song: keep its first audible downbeat
   const next = { ...grid, beatsPerBar: bpb };
-  return { ...next, firstBeat: normalise(grid.firstBeat, barLength(next)) };
+  return { ...next, firstBeat: normalise(keep, barLength(next)) };
+}
+
+/** The grids before and after the last meter change (see changeMeter). */
+export interface MeterUndo {
+  before: BeatGrid;
+  after: BeatGrid;
+}
+
+/**
+ * Meter button: withBeatsPerBar, except that switching straight back (the grid unchanged since
+ * the last meter change) restores the grid from before it. Going 4/4 -> 3/4 -> 4/4 otherwise
+ * loses which beat of the 4/4 bar was the downbeat: two 4/4 grids a beat apart share a 3/4 grid.
+ */
+export function changeMeter(grid: BeatGrid, beatsPerBar: number, anchor: number, undo: MeterUndo | null): { grid: BeatGrid; undo: MeterUndo | null } {
+  if (undo && undo.after === grid && undo.before.beatsPerBar === Math.round(beatsPerBar)) return { grid: undo.before, undo: null };
+  const next = withBeatsPerBar(grid, beatsPerBar, anchor);
+  return next === grid ? { grid, undo } : { grid: next, undo: { before: grid, after: next } };
 }
 
 /** Move the accent (downbeat) by a whole number of beats (positive = later). */
