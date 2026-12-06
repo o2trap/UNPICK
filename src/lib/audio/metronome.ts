@@ -1,6 +1,7 @@
 /**
- * Metronome helpers for a constant-tempo BeatGrid: beat enumeration, grid edits, click synthesis
- * and sample-accurate click mixing (used for both live playback buffers and export).
+ * Metronome helpers for a BeatGrid (constant tempo, or a beat map that follows a drifting band):
+ * beat enumeration, grid edits, click synthesis and sample-accurate click mixing (used for both
+ * live playback buffers and export). beatsInRange is the one place that turns a grid into beats.
  */
 import type { Beat, BeatGrid } from "@/types/tempo";
 
@@ -16,13 +17,70 @@ function normalise(t: number, bar: number): number {
   return r;
 }
 
-/** Beats with from <= time < to (song seconds), never before 0. Downbeats are accented. */
+const mod = (a: number, n: number) => ((a % n) + n) % n;
+
+/** The grid's beat map, if it has a usable one (see BeatGrid). */
+function mapOf(grid: BeatGrid): { beats: number[]; down: number } | null {
+  const b = grid.beats;
+  if (!b || b.length < 2 || !Number.isFinite(grid.downbeatIndex)) return null;
+  return { beats: b, down: Math.round(grid.downbeatIndex as number) };
+}
+
+/** First index i with beats[i] >= t (beats ascending). */
+function lowerBound(beats: readonly number[], t: number): number {
+  let lo = 0, hi = beats.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (beats[mid] < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Beats of a mapped grid with lo <= time < to. Beat index i is beats[i] inside the map and
+ * continues at the constant period from the map's ends outside it (index -1 is one period before
+ * beats[0], index n one period after beats[n-1]).
+ */
+function mappedBeats(beats: readonly number[], down: number, bpb: number, period: number, lo: number, to: number, out: Beat[]): void {
+  const n = beats.length;
+  const first = beats[0], last = beats[n - 1];
+  const push = (i: number, t: number) => {
+    if (t >= lo && t < to) out.push({ time: t, accent: mod(i - down, bpb) === 0 });
+  };
+  if (lo < first) {
+    for (let i = Math.ceil((lo - first) / period - 1e-9); i < 0; i++) {
+      const t = first + i * period;
+      if (t >= to) return;
+      push(i, t);
+    }
+  }
+  for (let i = lowerBound(beats, lo); i < n; i++) {
+    if (beats[i] >= to) return;
+    push(i, beats[i]);
+  }
+  for (let k = Math.max(1, Math.ceil((lo - last) / period - 1e-9)); ; k++) {
+    const t = last + k * period;
+    if (t >= to) return;
+    push(n - 1 + k, t);
+  }
+}
+
+/**
+ * Beats with from <= time < to (song seconds), never before 0. Downbeats are accented. The single
+ * source of beat times: playback scheduling and export mixing both read the grid through this.
+ */
 export function beatsInRange(grid: BeatGrid, from: number, to: number): Beat[] {
   const out: Beat[] = [];
   if (!(grid.bpm > 0) || !(to > from)) return out;
   const period = 60 / grid.bpm;
   const lo = Math.max(0, from);
   const bpb = Math.max(1, Math.round(grid.beatsPerBar));
+  const map = mapOf(grid);
+  if (map) {
+    mappedBeats(map.beats, map.down, bpb, period, lo, to, out);
+    return out;
+  }
   let k = Math.ceil((lo - grid.firstBeat) / period - 1e-9);
   for (;;) {
     const t = grid.firstBeat + k * period;
@@ -33,11 +91,80 @@ export function beatsInRange(grid: BeatGrid, from: number, to: number): Beat[] {
   return out;
 }
 
-/** Change the tempo; the downbeat at firstBeat stays where it is (re-normalised into one bar). */
+/**
+ * The tempo to show for a grid: the median tempo of its beat map (the band's typical tempo when
+ * it drifts), otherwise its BPM.
+ */
+export function displayBpm(grid: BeatGrid): number {
+  const map = mapOf(grid);
+  if (!map) return grid.bpm;
+  const iv: number[] = [];
+  for (let i = 1; i < map.beats.length; i++) iv.push(map.beats[i] - map.beats[i - 1]);
+  iv.sort((a, b) => a - b);
+  const mid = iv.length >> 1;
+  const med = iv.length % 2 ? iv[mid] : (iv[mid - 1] + iv[mid]) / 2;
+  return med > 0 ? 60 / med : grid.bpm;
+}
+
+/** The grid without its beat map (constant fields only). */
+function constantPart(grid: BeatGrid): BeatGrid {
+  return { bpm: grid.bpm, firstBeat: grid.firstBeat, beatsPerBar: grid.beatsPerBar, confidence: grid.confidence };
+}
+
+/**
+ * Set a new constant tempo (typed BPM): the beat map, if any, is dropped; the downbeat at
+ * firstBeat stays where it is (re-normalised into one bar). For a mapped grid that is the
+ * mapped downbeat nearest the middle of the map, so the accents stay on the same bars there.
+ */
 export function withBpm(grid: BeatGrid, bpm: number): BeatGrid {
   const b = Number.isFinite(bpm) ? Math.min(MAX_METRONOME_BPM, Math.max(MIN_METRONOME_BPM, bpm)) : grid.bpm;
-  const next = { ...grid, bpm: b };
-  return { ...next, firstBeat: normalise(grid.firstBeat, barLength(next)) };
+  const map = mapOf(grid);
+  let down = grid.firstBeat;
+  if (map) {
+    const mid = map.beats[map.beats.length >> 1];
+    down = nearestDownbeat(grid, mid) ?? down;
+  }
+  const next = { ...constantPart(grid), bpm: b };
+  return { ...next, firstBeat: normalise(down, barLength(next)) };
+}
+
+/** Time of the grid's downbeat nearest to t (any grid), or null if it has none near. */
+function nearestDownbeat(grid: BeatGrid, t: number): number | null {
+  const span = 2 * barLength(grid);
+  let best: number | null = null;
+  for (const b of beatsInRange(grid, t - span, t + span)) if (b.accent && (best === null || Math.abs(b.time - t) < Math.abs(best - t))) best = b.time;
+  return best;
+}
+
+/**
+ * Halve (factor 0.5) or double (factor 2) the tempo. A beat map is kept: halving keeps every
+ * other beat (those in step with the downbeat), doubling inserts a beat midway between
+ * neighbours; the downbeat stays on the same beat and the meter is unchanged. Other factors, or a
+ * result outside the metronome's range, behave like withBpm.
+ */
+export function scaleTempo(grid: BeatGrid, factor: 0.5 | 2): BeatGrid {
+  const map = mapOf(grid);
+  const bpm = grid.bpm * factor;
+  if (!map || !(bpm >= MIN_METRONOME_BPM && bpm <= MAX_METRONOME_BPM) || (factor !== 0.5 && factor !== 2)) return withBpm(grid, bpm);
+  const { beats, down } = map;
+  let next: number[];
+  let nextDown: number;
+  if (factor === 0.5) {
+    const start = mod(down, 2);
+    next = beats.filter((_, i) => i % 2 === start);
+    nextDown = (down - start) / 2;
+  } else {
+    next = [];
+    for (let i = 0; i < beats.length; i++) {
+      next.push(beats[i]);
+      if (i + 1 < beats.length) next.push((beats[i] + beats[i + 1]) / 2);
+    }
+    nextDown = 2 * down;
+  }
+  const constant = withBpm(grid, bpm);
+  if (next.length < 2) return constant;
+  const bpb = Math.max(1, Math.round(grid.beatsPerBar));
+  return { ...constant, beats: next, downbeatIndex: mod(nextDown, bpb) };
 }
 
 /**
@@ -78,7 +205,8 @@ export function gridFromTaps(times: readonly number[], base: BeatGrid | null): B
   let down = fit.t0;
   if (base && base.bpm > 0) {
     const oldBar = barLength(base);
-    const oldDown = base.firstBeat + Math.round((last - base.firstBeat) / oldBar) * oldBar;
+    const constDown = base.firstBeat + Math.round((last - base.firstBeat) / oldBar) * oldBar;
+    const oldDown = mapOf(base) ? nearestDownbeat(base, last) ?? constDown : constDown;
     down = last + Math.round((oldDown - last) / beat) * beat;
   }
   return { bpm, firstBeat: normalise(down, beat * beatsPerBar), beatsPerBar, confidence: base?.confidence ?? 0 };
@@ -95,8 +223,22 @@ export const METER_CHOICES = [3, 4] as const;
 export function withBeatsPerBar(grid: BeatGrid, beatsPerBar: number, anchor = 0): BeatGrid {
   const bpb = Math.max(1, Math.round(beatsPerBar));
   if (!Number.isFinite(bpb) || bpb === grid.beatsPerBar) return grid;
-  const bar = barLength(grid);
   const at = Number.isFinite(anchor) ? anchor : 0;
+  const map = mapOf(grid);
+  if (map) {
+    // Same rule on the map's beat indices: the downbeat of the bar holding the anchor's beat.
+    const old = Math.max(1, Math.round(grid.beatsPerBar));
+    const i = Math.max(0, lowerBound(map.beats, at + 1e-9) - 1);
+    let keep = map.down + Math.floor((i - map.down) / old) * old;
+    if (keep < 0) keep += old;
+    const constant = withBeatsPerBarConstant(grid, bpb, at);
+    return { ...constant, beats: map.beats, downbeatIndex: mod(keep, bpb) };
+  }
+  return withBeatsPerBarConstant(grid, bpb, at);
+}
+
+function withBeatsPerBarConstant(grid: BeatGrid, bpb: number, at: number): BeatGrid {
+  const bar = barLength(grid);
   let keep = grid.firstBeat + Math.floor((at - grid.firstBeat) / bar + 1e-9) * bar;
   if (keep < 0) keep += bar; // a bar starting before the song: keep its first audible downbeat
   const next = { ...grid, beatsPerBar: bpb };
@@ -120,10 +262,14 @@ export function changeMeter(grid: BeatGrid, beatsPerBar: number, anchor: number,
   return next === grid ? { grid, undo } : { grid: next, undo: { before: grid, after: next } };
 }
 
-/** Move the accent (downbeat) by a whole number of beats (positive = later). */
+/** Move the accent (downbeat) by a whole number of beats (positive = later); keeps a beat map. */
 export function shiftDownbeat(grid: BeatGrid, beats: number): BeatGrid {
-  const t = grid.firstBeat + Math.round(beats) * (60 / grid.bpm);
-  return { ...grid, firstBeat: normalise(t, barLength(grid)) };
+  const n = Math.round(beats);
+  const t = grid.firstBeat + n * (60 / grid.bpm);
+  const next = { ...grid, firstBeat: normalise(t, barLength(grid)) };
+  const map = mapOf(grid);
+  if (map) next.downbeatIndex = mod(map.down + n, Math.max(1, Math.round(grid.beatsPerBar)));
+  return next;
 }
 
 /**

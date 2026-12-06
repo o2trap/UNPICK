@@ -6,8 +6,9 @@
 //   with the "@/" imports rewritten so Node can run it with native type stripping (Node >= 22.18).
 //   dev = even-numbered clips (tune here), test = odd-numbered clips (held out).
 // Metrics: Acc1 = BPM within 4% of the annotation; Acc2 = also at x2, x1/2, x3, x1/3; BeatF / DownF =
-// F-measure (+-70 ms, beats after 5 s) of the grid's beats / downbeats; none = no tempo returned
-// (counted as wrong).
+// F-measure (+-70 ms, beats after 5 s) of the grid's beats / downbeats (the beat map's when the
+// detector returns one); none = no tempo returned (counted as wrong); mapped = clips (averaged
+// over offsets) whose grid came with a beat map.
 // --offsets=<ms,...>: run every clip once per offset, with that many ms of silence prepended (and
 // the grid shifted back), and average the metrics over the offsets. Real files are not aligned to
 // GTZAN's samples (decoder delay, leading silence), so tune on this. "unstable" = clip-offset
@@ -41,10 +42,20 @@ function fmeasure(est, ref, tol = 0.07) {
   for (const e of est) { let bi = -1, bd = tol; for (let j = 0; j < ref.length; j++) { const d = Math.abs(ref[j] - e); if (!used[j] && d <= bd) { bd = d; bi = j; } } if (bi >= 0) { used[bi] = 1; hit++; } }
   const p = hit / est.length, r = hit / ref.length; return p + r ? 2 * p * r / (p + r) : 0;
 }
+// Beats and downbeats in [0, dur), as the app's beatsInRange (src/lib/audio/metronome.ts) plays
+// them: from the beat map when the grid has one (constant spacing from its ends outside it),
+// otherwise from the constant grid.
 function gridBeats(g, dur) {
-  const T = 60 / g.bpm, out = [], down = [];
+  const T = 60 / g.bpm, out = [], down = [], bpb = g.beatsPerBar;
+  const isDown = (k) => ((k % bpb) + bpb) % bpb === 0;
+  if (g.beats && g.beats.length >= 2) {
+    const b = g.beats, n = b.length, d = g.downbeatIndex;
+    const at = (i) => (i < 0 ? b[0] + i * T : i >= n ? b[n - 1] + (i - n + 1) * T : b[i]);
+    for (let i = Math.min(0, Math.ceil(-b[0] / T)); at(i) < dur; i++) { const t = at(i); if (t < 0) continue; out.push(t); if (isDown(i - d)) down.push(t); }
+    return { beats: out, downs: down };
+  }
   const k0 = Math.ceil((0 - g.firstBeat) / T);
-  for (let k = k0; g.firstBeat + k * T < dur; k++) { const t = g.firstBeat + k * T; out.push(t); if (((k % g.beatsPerBar) + g.beatsPerBar) % g.beatsPerBar === 0) down.push(t); }
+  for (let k = k0; g.firstBeat + k * T < dur; k++) { const t = g.firstBeat + k * T; out.push(t); if (isDown(k)) down.push(t); }
   return { beats: out, downs: down };
 }
 
@@ -60,7 +71,7 @@ if (isMainThread) {
     fs.copyFileSync(path.join(REPO, "src/lib/dsp/fft.ts"), path.join(dir, "fft.ts"));
     const src = fs.readFileSync(path.join(REPO, "src/lib/audio/tempo.ts"), "utf8")
       .replace('import { FFT } from "@/lib/dsp/fft";', 'import { FFT } from "./fft.ts";')
-      .replace('import type { BeatGrid } from "@/types/tempo";', "type BeatGrid = { bpm: number; firstBeat: number; beatsPerBar: number; confidence: number };");
+      .replace('import type { BeatGrid } from "@/types/tempo";', "type BeatGrid = { bpm: number; firstBeat: number; beatsPerBar: number; confidence: number; beats?: number[]; downbeatIndex?: number };");
     fs.writeFileSync(path.join(dir, "tempo.ts"), src);
     cand = path.join(dir, "tempo.ts");
   }
@@ -85,10 +96,10 @@ if (isMainThread) {
   })));
   results.sort((a, b) => a.idx - b.idx);
   const mean = (a) => a.reduce((s, x) => s + x, 0) / Math.max(1, a.length);
-  const summarise = (rs) => ({ n: rs.length, acc1: mean(rs.map((r) => r.acc1)), acc2: mean(rs.map((r) => r.acc2)), beatF: mean(rs.map((r) => r.beatF)), downF: mean(rs.map((r) => r.downF)), none: rs.filter((r) => r.bpm == null).length, unstable: rs.reduce((s, r) => s + (r.unstable || 0), 0), ms: mean(rs.map((r) => r.ms)) });
+  const summarise = (rs) => ({ n: rs.length, acc1: mean(rs.map((r) => r.acc1)), acc2: mean(rs.map((r) => r.acc2)), beatF: mean(rs.map((r) => r.beatF)), downF: mean(rs.map((r) => r.downF)), none: rs.filter((r) => r.bpm == null).length, mapped: rs.reduce((s, r) => s + (r.mapped || 0), 0), unstable: rs.reduce((s, r) => s + (r.unstable || 0), 0), ms: mean(rs.map((r) => r.ms)) });
   const summary = { cand: path.basename(cand), split, ...summarise(results), byGenre: Object.fromEntries(GENRES.map((g) => [g, summarise(results.filter((r) => r.g === g))])), wallSec: (Date.now() - t0) / 1000 };
   const f3 = (x) => x.toFixed(3);
-  console.log(`${summary.cand} [${split}${offsets.length > 1 ? " offsets " + offsets.join("/") + " ms" : ""}] n=${summary.n} Acc1=${f3(summary.acc1)} Acc2=${f3(summary.acc2)} BeatF=${f3(summary.beatF)} DownF=${f3(summary.downF)} none=${summary.none}${offsets.length > 1 ? " unstable=" + summary.unstable : ""} ${summary.ms.toFixed(0)}ms/clip`);
+  console.log(`${summary.cand} [${split}${offsets.length > 1 ? " offsets " + offsets.join("/") + " ms" : ""}] n=${summary.n} Acc1=${f3(summary.acc1)} Acc2=${f3(summary.acc2)} BeatF=${f3(summary.beatF)} DownF=${f3(summary.downF)} none=${summary.none} mapped=${summary.mapped.toFixed(0)}${offsets.length > 1 ? " unstable=" + summary.unstable : ""} ${summary.ms.toFixed(0)}ms/clip`);
   for (const g of GENRES) { const s = summary.byGenre[g]; console.log(`  ${g.padEnd(9)} Acc1=${f3(s.acc1)} Acc2=${f3(s.acc2)} BeatF=${f3(s.beatF)} DownF=${f3(s.downF)}`); }
   if (outJson) fs.writeFileSync(outJson, JSON.stringify({ summary, results }, null, 1));
 } else {
@@ -106,8 +117,8 @@ if (isMainThread) {
       const t1 = performance.now();
       let g = null; try { g = mod.detectTempo(ch, rate); } catch { g = null; }
       const ms = performance.now() - t1;
-      if (g) g = { ...g, firstBeat: g.firstBeat - pad / rate };
-      const r = { bpm: g ? g.bpm : null, conf: g ? g.confidence : null, ms };
+      if (g) g = { ...g, firstBeat: g.firstBeat - pad / rate, beats: g.beats?.map((t) => t - pad / rate) };
+      const r = { bpm: g ? g.bpm : null, conf: g ? g.confidence : null, mapped: g?.beats ? 1 : 0, ms };
       if (!g) Object.assign(r, { acc1: 0, acc2: 0, beatF: 0, downF: 0 });
       else {
         const ok = (f) => Math.abs(g.bpm - refBpm * f) <= 0.04 * refBpm * f;
@@ -121,7 +132,7 @@ if (isMainThread) {
     const avg = (k) => runs.reduce((s, x) => s + x[k], 0) / runs.length;
     const b0 = runs[0].bpm;
     const r = { n: it.n, g: it.g, idx: it.idx, ref: refBpm, bpm: b0, conf: runs[0].conf, bpms: runs.map((x) => x.bpm), ms: avg("ms"),
-      acc1: avg("acc1"), acc2: avg("acc2"), beatF: avg("beatF"), downF: avg("downF"),
+      acc1: avg("acc1"), acc2: avg("acc2"), beatF: avg("beatF"), downF: avg("downF"), mapped: avg("mapped"),
       unstable: runs.slice(1).filter((x) => (x.bpm == null) !== (b0 == null) || (b0 != null && Math.abs(x.bpm / b0 - 1) > 0.04)).length };
     parentPort.postMessage(r);
   });

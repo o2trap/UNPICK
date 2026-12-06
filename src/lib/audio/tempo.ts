@@ -1,7 +1,8 @@
 /**
  * Tempo, beat-phase, meter and downbeat detection from decoded PCM. Pure TypeScript, no DOM:
- * runs in a worker (see workers/analysis.worker.ts) or in tests. The result is one constant-tempo
- * grid; null means there is no steady beat to report.
+ * runs in a worker (see workers/analysis.worker.ts) or in tests. The result is a constant-tempo
+ * grid, plus a beat map when the tempo drifts like a live band's (see BeatGrid); null means there
+ * is no steady beat to report.
  *
  * Pipeline (dev-split numbers are GTZAN, 498 clips with human beat annotations):
  *  1. Mono mix + decimation to ~5.5 kHz (beat information lives well below 2.7 kHz).
@@ -26,7 +27,10 @@
  *     does not smear the ratios.
  *  6. Beats: a dynamic-programming beat tracker (Ellis 2007) follows the beats at that tempo on
  *     a full-band + kick/snare envelope; the final BPM and phase are the least-squares constant
- *     grid through the tracked beats.
+ *     grid through the tracked beats. Beat map (see beatMap / attachBeatMap): a phase-and-slope
+ *     Viterbi lane on the same envelope, refined to the onset peaks and smoothed over ±8 beats,
+ *     reported only when it drifts more than 30 ms from a straight line and mostly agrees with
+ *     the tracked beats.
  *  7. Meter: 3 beats per bar when kick, kick/snare, chord and bass changes repeat clearly more
  *     every 3 (and 6) beats than every 4 (and 8), counting only series that vary by more than
  *     frame-grid ripple (and chord/bass only for pitched material); otherwise 4.
@@ -585,6 +589,254 @@ function fitGrid(b: Float64Array, period: number): { period: number; phase: numb
   // Phase anchored at the middle of the tracked beats, so rounding the BPM afterwards moves
   // both ends of the grid equally.
   return { period: T, phase: a + T * Math.round(idx[m - 1] / 2) };
+}
+
+/**
+ * Beat map half-width (beats): the beats' deviation from the constant grid is smoothed by a robust
+ * local-linear fit over ±MAP_HALF_WIDTH beats (tricube weights), so the clicks follow a band's
+ * slow drift (Metallica "Fuel" wanders 106–108 BPM: up to ~0.4 beat off a constant grid) but not
+ * the push and pull of single notes. GTZAN dev BeatF for 5/8/12: .859/.858/.856 (an earlier lane).
+ */
+const MAP_HALF_WIDTH = 8;
+/**
+ * A map is reported only when it strays more than this (s) from a straight line (see
+ * attachBeatMap). GTZAN mapped clips / BeatF gain (dev, held out) for 20/25/30/40 ms: 273 / +.021,
+ * 271 / +.021; 241, 237 / +.020; 212, 214 / +.021, +.020; 167, 162 / +.021, +.020. Against the
+ * human beats, the disco maps (live bands) are closer than the constant grid (median error 10 vs
+ * 16 ms held out) but hip-hop maps below 30 ms were not, so 30 ms keeps programmed beats constant.
+ */
+const MAP_MIN_DRIFT_SEC = 0.03;
+/** ...and its median tempo is within this fraction of the constant grid's BPM. */
+const MAP_MAX_TEMPO_DIFF = 0.02;
+/**
+ * ...and at least this share of its beats are within MAP_AGREE_TOL of a beat of the DP tracker: a
+ * lane that settled on the off-beats for most of the clip (GTZAN blues.00088, BeatF .86 -> 0;
+ * country.00039 .86 -> .14, agreement 0 for both) is another phase, not drift. Fuel: 0.99.
+ * Dev/test BeatF for no gate / 0.2 / 0.35 / 0.5: .866/.852, .866/.851, .865/.851, .862/.847;
+ * clips losing > .3 BeatF vs the constant grid: 1/4, 0/3, 0/3, 0/2.
+ */
+const MAP_MIN_AGREE = 0.25;
+/** Agreement tolerance, as a fraction of a beat. */
+const MAP_AGREE_TOL = 0.2;
+/** Lane slope resolution: phase change per beat, as a fraction of a beat (1% = 1% off the constant tempo). */
+const MAP_SLOPE_STEP = 0.01;
+/** Largest lane slope (fraction of a beat per beat): the local tempo stays within ±12% of the constant BPM. */
+const MAP_MAX_SLOPE = 0.12;
+/**
+ * Lane cost of each change of slope by MAP_SLOPE_STEP (in units of the per-beat lane score, max 1).
+ * GTZAN dev BeatF for 0.5/1/2: .866/.865/.856; 1 keeps more margin against slips onto off-beats.
+ */
+const MAP_BEND_PENALTY = 1;
+/** Lane cost per beat of slope^2 (slope in MAP_SLOPE_STEP units): a weak pull towards the constant
+ * tempo (0/0.002/0.01: .865/.865/.866 dev BeatF). */
+const MAP_SLOPE_PENALTY = 0.002;
+
+/** Sub-frame position of the largest e within ±w frames of `pos` (parabolic peak), or null. */
+function peakNear(e: Float32Array, pos: number, w: number): { pos: number; value: number } | null {
+  const lo = Math.max(1, Math.ceil(pos - w)), hi = Math.min(e.length - 2, Math.floor(pos + w));
+  let bi = -1, bv = -Infinity;
+  for (let i = lo; i <= hi; i++) if (e[i] > bv) { bv = e[i]; bi = i; }
+  if (bi < 0 || !(bv > 0)) return null;
+  const a = e[bi - 1], b = e[bi], c = e[bi + 1];
+  const den = a - 2 * b + c;
+  const d = den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0;
+  return { pos: bi + d, value: b };
+}
+
+/**
+ * Robust local-linear smoother of weighted (x, y) points (x ascending) evaluated at the integers
+ * lo..hi: tricube kernel of half-width h, three bisquare reweightings with residual scale `scale`.
+ */
+function robustSmooth(x: Float64Array, y: Float64Array, w0: Float64Array, lo: number, hi: number, h: number, scale: number): Float64Array {
+  const m = x.length;
+  const rw = new Float64Array(m).fill(1);
+  const fitAt = (t: number) => {
+    let s0 = 0, s1 = 0, s2 = 0, t0 = 0, t1 = 0;
+    let a = 0, b = m;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (x[mid] <= t - h - 1) a = mid + 1;
+      else b = mid;
+    }
+    for (let k = a; k < m && x[k] < t + h + 1; k++) {
+      const u = Math.abs(x[k] - t) / (h + 1);
+      if (u >= 1) continue;
+      const w = (1 - u * u * u) ** 3 * rw[k] * w0[k];
+      const dx = x[k] - t;
+      s0 += w; s1 += w * dx; s2 += w * dx * dx; t0 += w * y[k]; t1 += w * dx * y[k];
+    }
+    if (!(s0 > 0)) return NaN;
+    const den = s0 * s2 - s1 * s1;
+    return den > 1e-9 * s0 * s0 ? (s2 * t0 - s1 * t1) / den : t0 / s0;
+  };
+  for (let it = 0; it < 3; it++) {
+    for (let k = 0; k < m; k++) {
+      const r = (y[k] - fitAt(x[k])) / scale;
+      rw[k] = Math.abs(r) < 1 && Number.isFinite(r) ? (1 - r * r) ** 2 : 0;
+    }
+  }
+  const out = new Float64Array(hi - lo + 1);
+  for (let i = lo; i <= hi; i++) out[i - lo] = fitAt(i);
+  // Gaps wider than the kernel: hold the nearest fitted value.
+  let last = NaN;
+  for (let i = 0; i < out.length; i++) if (Number.isFinite(out[i])) last = out[i]; else out[i] = last;
+  for (let i = out.length - 1; i >= 0; i--) if (Number.isFinite(out[i])) last = out[i]; else out[i] = last;
+  return out;
+}
+
+/**
+ * Beat map: the deviation (frames) of each beat of the constant grid (phaseFrames + i * period)
+ * from where the music puts it, for a band that drifts. Two stages:
+ *  1. Lane: a Viterbi path over (phase within one period, in ~half-frame states and circular so
+ *     the path can drift by any number of beats; slope = phase change per beat, i.e. the local
+ *     tempo's offset from the constant BPM in 1% steps). Each beat scores the onset envelope at
+ *     its phase (normalised to 1 at the best phase, so quiet passages count as much as loud
+ *     ones); each change of slope costs MAP_BEND_PENALTY. A steady ramp or a slow wander needs
+ *     few slope changes; a half-beat slip onto strong off-beats needs many and back again, so the
+ *     lane holds the beat through syncopated passages (on "Fuel" the DP beat tracker, like
+ *     librosa's, jumps half a beat for ~10 s, twice, where the band's stabs fall between beats,
+ *     and jumps back when they end).
+ *     A first-order lane (penalising the phase change itself) could not tell a 10% ramp's
+ *     constant slope from a slip and lagged ~180 ms behind the ramp.
+ *  2. Fine: the envelope peak within ±10% of a beat of each lane position (sub-frame, weighted by
+ *     its height), smoothed by a robust local-linear fit over ±MAP_HALF_WIDTH beats.
+ * Returns the grid index of the first mapped beat (the first one inside the audio) and the
+ * deviation of each mapped beat, or null.
+ */
+function beatMap(e: Float32Array, phaseFrames: number, period: number): { i0: number; dev: Float64Array } | null {
+  const n = e.length;
+  const i0 = Math.ceil(-phaseFrames / period), i1 = Math.floor((n - 1 - phaseFrames) / period);
+  const nb = i1 - i0 + 1;
+  if (nb < 2 * MAP_HALF_WIDTH) return null;
+  // Phase states: S per period (about half a frame each), circular; slope states: phase change
+  // per beat in units of MAP_SLOPE_STEP of a period, |slope| <= MAP_MAX_SLOPE.
+  const S = Math.max(8, Math.round(2 * period));
+  const step = period / S;
+  const ph = (k: number) => (k < S / 2 ? k : k - S) * step;
+  const one = new Float64Array(nb * S);
+  for (let b = 0; b < nb; b++) for (let k = 0; k < S; k++) one[b * S + k] = interp(e, phaseFrames + period * (i0 + b) + ph(k));
+  // Lane score: normalised to 1 at each beat's best phase.
+  const obs = one;
+  for (let b = 0; b < nb; b++) {
+    let mx = 0;
+    for (let k = 0; k < S; k++) mx = Math.max(mx, obs[b * S + k]);
+    if (mx > 0) for (let k = 0; k < S; k++) obs[b * S + k] /= mx;
+  }
+  const unit = MAP_SLOPE_STEP * S; // phase states per slope unit
+  const nS = Math.round(MAP_MAX_SLOPE / MAP_SLOPE_STEP);
+  const K = 2 * nS + 1;
+  const slopePen = new Float64Array(K);
+  for (let q = 0; q < K; q++) slopePen[q] = MAP_SLOPE_PENALTY * (q - nS) ** 2;
+  const shiftOf = (q: number) => Math.round((q - nS) * unit);
+  let score = new Float64Array(S * K).fill(-Infinity);
+  for (let k = 0; k < S; k++) for (let q = 0; q < K; q++) score[k * K + q] = obs[k] - slopePen[q];
+  const back = new Int8Array(nb * S * K); // previous slope offset (-1, 0, +1)
+  for (let b = 1; b < nb; b++) {
+    const next = new Float64Array(S * K).fill(-Infinity);
+    for (let q = 0; q < K; q++) {
+      const sh = shiftOf(q);
+      for (let k = 0; k < S; k++) {
+        const pk = (((k - sh) % S) + S) % S;
+        let best = -Infinity, arg = 0;
+        for (let dq = -1; dq <= 1; dq++) {
+          const pq = q - dq;
+          if (pq < 0 || pq >= K) continue;
+          const v = score[pk * K + pq] - (dq ? MAP_BEND_PENALTY : 0);
+          if (v > best) { best = v; arg = dq; }
+        }
+        next[k * K + q] = best + obs[b * S + k] - slopePen[q];
+        back[(b * S + k) * K + q] = arg;
+      }
+    }
+    score = next;
+  }
+  let bk = 0, bq = 0;
+  for (let k = 0; k < S; k++) for (let q = 0; q < K; q++) if (score[k * K + q] > score[bk * K + bq]) { bk = k; bq = q; }
+  const lane = new Float64Array(nb);
+  const shifts = new Int32Array(nb);
+  for (let b = nb - 1; b > 0; b--) {
+    const dq = back[(b * S + bk) * K + bq];
+    shifts[b] = shiftOf(bq);
+    bk = (((bk - shifts[b]) % S) + S) % S;
+    bq -= dq;
+  }
+  // Unwrap: start in [-period/2, period/2), then add the phase steps.
+  lane[0] = ph(bk);
+  for (let b = 1; b < nb; b++) lane[b] = lane[b - 1] + shifts[b] * step;
+  // Keep the map's beat i aligned with the constant grid's beat i on the whole.
+  const sorted = Float64Array.from(lane).sort();
+  const shift = Math.round(sorted[nb >> 1] / period) * period;
+  for (let b = 0; b < nb; b++) lane[b] -= shift;
+  const rx: number[] = [], ry: number[] = [], rw: number[] = [];
+  for (let b = 0; b < nb; b++) {
+    const g = phaseFrames + period * (i0 + b);
+    const pk = peakNear(e, g + lane[b], Math.max(1, 0.1 * period));
+    if (!pk) continue;
+    rx.push(b); ry.push(pk.pos - g); rw.push(pk.value);
+  }
+  if (rx.length < 8) return null;
+  const dev = robustSmooth(Float64Array.from(rx), Float64Array.from(ry), Float64Array.from(rw), 0, nb - 1, MAP_HALF_WIDTH, 0.1 * period);
+  return { i0, dev };
+}
+
+/**
+ * Adds a beat map to `grid` (see BeatGrid) when the music drifts: the map (see beatMap) strays
+ * more than MAP_MIN_DRIFT_SEC from the best straight line through it (a map that is the constant
+ * grid moved or tilted is a phase or BPM disagreement, not drift), its beats land on more onset
+ * energy than the constant grid's, its median tempo agrees with the constant BPM within
+ * MAP_MAX_TEMPO_DIFF, and it is not mostly on other beats than the DP tracker's (MAP_MIN_AGREE).
+ * Steady music (a click track, programmed drums) therefore keeps the plain constant grid. The constant fields are left as detected (so the reported BPM is the same with or
+ * without a map); downbeatIndex carries the detected downbeat (bar position bestJ of the constant
+ * grid) onto the map's beats.
+ */
+function attachBeatMap(grid: BeatGrid, e: Float32Array, tracked: Float64Array, phaseFrames: number, period: number, frameRate: number, bestJ: number, diag?: TempoDiagnostics): void {
+  const map = beatMap(e, phaseFrames, period);
+  if (!map) return;
+  const { i0, dev } = map;
+  const m = dev.length;
+  let onMap = 0, onGrid = 0;
+  for (let i = 0; i < m; i++) {
+    const g = phaseFrames + period * (i0 + i);
+    onMap += interp(e, g + dev[i]);
+    onGrid += interp(e, g);
+  }
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let i = 0; i < m; i++) { sx += i; sy += dev[i]; sxx += i * i; sxy += i * dev[i]; }
+  const slope = (m * sxy - sx * sy) / (m * sxx - sx * sx), icpt = (sy - slope * sx) / m;
+  let drift = 0;
+  for (let i = 0; i < m; i++) drift = Math.max(drift, Math.abs(dev[i] - icpt - slope * i));
+  drift /= frameRate;
+  // Share of map beats within MAP_AGREE_TOL of a beat of the DP tracker (whose beats gave the
+  // constant grid, its phase and its downbeat).
+  let agree = 0;
+  for (let i = 0, j = 0; i < m; i++) {
+    const t = phaseFrames + period * (i0 + i) + dev[i];
+    while (j + 1 < tracked.length && tracked[j + 1] <= t) j++;
+    const d = Math.min(j < tracked.length ? Math.abs(t - tracked[j]) : Infinity, j + 1 < tracked.length ? Math.abs(tracked[j + 1] - t) : Infinity);
+    if (d < MAP_AGREE_TOL * period) agree++;
+  }
+  agree /= m;
+  if (diag) Object.assign(diag, { mapDriftSec: drift, mapGain: onGrid > 0 ? onMap / onGrid - 1 : 0, mapAgree: agree });
+  if (!(drift > MAP_MIN_DRIFT_SEC) || !(onMap > onGrid) || !(agree >= MAP_MIN_AGREE)) return;
+  const dur = e.length / frameRate;
+  const beats: number[] = [];
+  let first = -1;
+  for (let i = 0; i < m; i++) {
+    const t = (phaseFrames + period * (i0 + i) + dev[i]) / frameRate + ENVELOPE_LATENCY_SEC;
+    if (t < 0 || t >= dur) continue;
+    if (first < 0) first = i;
+    beats.push(t);
+  }
+  if (beats.length < 2) return;
+  const iv = beats.slice(1).map((t, i) => t - beats[i]);
+  // Strictly ascending, no beat closer than a quarter period to the next (cannot happen with the
+  // lane's step limit, but the map must never schedule a burst of clicks).
+  if (iv.some((d) => !(d > (0.25 * period) / frameRate))) return;
+  iv.sort((p, q) => p - q);
+  if (Math.abs(60 / iv[iv.length >> 1] / grid.bpm - 1) > MAP_MAX_TEMPO_DIFF) return;
+  const bpb = grid.beatsPerBar;
+  grid.beats = beats;
+  grid.downbeatIndex = (((bestJ - i0 - first) % bpb) + bpb) % bpb;
 }
 
 const CHROMA_N = 1024;
@@ -1283,6 +1535,7 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   // every beat one vote and let the grid be the best line through them (live music drifts).
   // Dev BeatF .735 -> .769 (full-band envelope, tightness 3000), -> .795 with the envelope below;
   // in this pipeline (fold phase + half-beat flip instead) .774 -> .839, DownF .606 -> .669.
+  let tracked: { env: Float32Array; beats: Float64Array } | null = null;
   {
     // Tracking envelope: full-band log flux plus the 40 Hz – 1 kHz linear flux (kick, snare,
     // bass), each normalised by its total, so hats and cymbals alone can't pull the beats onto
@@ -1304,8 +1557,10 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
       }
       env[i] = acc / wsum;
     }
-    const fit = fitGrid(trackBeats(env, period, DP_TIGHTNESS), period);
+    const beats = trackBeats(env, period, DP_TIGHTNESS);
+    const fit = fitGrid(beats, period);
     if (fit && Math.abs(fit.period / period - 1) < FIT_MAX_CHANGE) {
+      tracked = { env, beats };
       // Clamped to the reported range: the fit may move the tempo up to FIT_MAX_CHANGE past it.
       bestBpm = Math.min(OUT_MAX, Math.max(OUT_MIN, Math.round(((frameRate * 60) / fit.period) * 100) / 100));
       period = (frameRate * 60) / bestBpm;
@@ -1353,5 +1608,7 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   firstBeat = ((firstBeat % barSec) + barSec) % barSec;
   if (firstBeat >= barSec - 1e-9) firstBeat = 0;
   if (!Number.isFinite(firstBeat) || !Number.isFinite(bestBpm)) return null;
-  return { bpm: bestBpm, firstBeat, beatsPerBar, confidence };
+  const grid: BeatGrid = { bpm: bestBpm, firstBeat, beatsPerBar, confidence };
+  if (tracked) attachBeatMap(grid, tracked.env, tracked.beats, phaseFrames, period, frameRate, bestJ, diag);
+  return grid;
 }
