@@ -71,6 +71,43 @@ About half of the dev gain in Acc1 holds on test (the octave weights were fitted
 beat and downbeat gains mostly hold. Speed: ~2x the previous detector, about 70 ms per 30 s clip
 (4 workers on 4 shared cores); a 10-minute song takes about 1.3 s.
 
+## Beat map (beat-following metronome)
+
+A live band drifts (Metallica "Fuel": 106-108 BPM per 15 s, up to ~0.4 beat off any constant
+grid over 4.5 minutes), so the detector can also return a beat map (`BeatGrid.beats`): beat times
+from a phase-and-slope Viterbi lane on the tracking envelope, refined to the onset peaks and
+smoothed over +-8 beats. It is returned only when it strays more than 30 ms from a straight line
+lands on more onset energy than the constant grid, and agrees with the DP tracker's beats on at
+least 25% of its beats (a lane that settled on the off-beats for the whole clip is another phase,
+not drift: GTZAN blues.00088 and country.00039 lost .7-.9 BeatF without this); steady music keeps
+the constant grid. No clip loses more than .3 BeatF against the constant grid on dev (0 of 498)
+or with offsets; 3 of 500 do on test unshifted (blues.00055, blues.00041, classical.00089:
+the map slips at one end).
+`eval.mjs` scores the map's beats when there is one (`mapped` = clips with a map). The BPM is
+still the constant grid's, so Acc1 / Acc2 / unstable are unchanged.
+
+| split | BeatF | DownF | mapped |
+|---|---|---|---|
+| dev | .844 -> **.866** | .671 -> **.684** | 209 / 498 |
+| test | .831 -> **.851** | .580 -> **.588** | 212 / 500 |
+| dev, offsets 0/5/13/26/50 | .829 -> **.851** | .646 -> **.657** | 214 |
+| test, offsets 0/5/13/26/50 | .824 -> **.843** | .581 -> **.591** | 211 |
+
+Held out per genre (BeatF / DownF, unshifted), constant grid -> with beat map:
+
+| genre | constant | beat map |
+|---|---|---|
+| blues | .80 / .38 | .83 / .40 |
+| classical | .50 / .27 | .53 / .29 |
+| country | .88 / .75 | .89 / .76 |
+| disco | .94 / .73 | .94 / .73 |
+| hiphop | .98 / .73 | .98 / .73 |
+| jazz | .66 / .35 | .72 / .36 |
+| metal | .83 / .55 | .89 / .55 |
+| pop | .91 / .77 | .91 / .77 |
+| reggae | .89 / .59 | .89 / .59 |
+| rock | .92 / .69 | .94 / .70 |
+
 Known weak spots: swing jazz with only ride and walking bass (downbeat), drum & bass with tempo
 drift (sometimes halved), four-on-the-floor below ~80 BPM (doubled), very noisy recordings
 (no tempo, or a low-confidence one). The UI's ½×/2×, tap tempo, 3/4 / 4/4 and downbeat buttons
