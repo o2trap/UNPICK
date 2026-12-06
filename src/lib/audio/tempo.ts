@@ -37,12 +37,12 @@
  *     octave or off-beat near-ties.
  * Baseline (comb + hand octave rules + fold phase + kick/chord downbeat) -> this, on the
  * held-out GTZAN split (500 clips, never tuned on; dev split in brackets): tempo within 4%
- * .704 -> .758 (.713 -> .793), allowing x2/x3 octave errors .880 -> .938 (.896 -> .940), beat
- * F-measure .724 -> .831 (.735 -> .844), downbeat F-measure .340 -> .580 (.373 -> .671), clips
+ * .704 -> .760 (.713 -> .799), allowing x2/x3 octave errors .880 -> .938 (.896 -> .940), beat
+ * F-measure .724 -> .829 (.735 -> .843), downbeat F-measure .340 -> .576 (.373 -> .672), clips
  * without a tempo 18 -> 0 (19 -> 0). GTZAN's exact sample alignment flatters these: averaged over
  * copies shifted by 0/5/13/26/50 ms (eval.mjs --offsets, as decoder delays and leading silence
- * shift real files) the held-out figures are .702 -> .750, .884 -> .939, .725 -> .824,
- * .348 -> .581 (dev .712 -> .775, .892 -> .939, .729 -> .829, .366 -> .646). Older figures in the
+ * shift real files) the held-out figures are .702 -> .754, .884 -> .940, .725 -> .823,
+ * .348 -> .580 (dev .712 -> .781, .892 -> .939, .729 -> .830, .366 -> .647). Older figures in the
  * comments below are unshifted dev scores at the time of each change.
  */
 import { FFT } from "@/lib/dsp/fft";
@@ -83,9 +83,25 @@ const OUT_MAX = 250;
  *  -2.81  kick (< 150 Hz) ratio between alternate beats: kicks on every beat alike => T too slow.
  *   2.33  full-band off-beat/beat ratio (half a beat or, for swung 8ths, two thirds of a beat
  *         after the beat, whichever is stronger), and
- *  -3.90  its excess over OFFBEAT_KNEE: moderate off-beats (8th-note hats) mean T is the tapped
- *         level, but off-beats as strong as the beats (> 0.85: click tracks, 16th-note grooves)
- *         mean T is half the tempo. GTZAN medians: 0.47 at the right octave, 0.70 at half.
+ *  -3.90  its excess over OFFBEAT_KNEE, times 1 - the kick alternation: moderate off-beats
+ *         (8th-note hats) mean T is the tapped level, but off-beats as strong as the beats
+ *         (> 0.85: click tracks, 16th-note grooves) mean T is half the tempo. GTZAN medians: 0.47
+ *         at the right octave, 0.70 at half. Not when the kick is alike on every beat of T
+ *         (kick alternation near 1): then the loud off-beats are the 8th notes of a driving rock
+ *         or four-on-the-floor beat at T (guitar, bass and open hats as loud as the beats), the
+ *         kick marks T, and the term doubled it (GTZAN rock 98, dev, 110.6 BPM; 15, held out, 105.2:
+ *         off-beat ratio .98, kick alternation .69 and .95, reported at 221 and 209; rock 98's
+ *         grid now sits on the off-beat, see phaseDoubt). The factor
+ *         was added after the fit (other weights unchanged): dev Acc1 .793 -> .799 (rock .84 ->
+ *         .86; 5 clips fixed, 2 broken: reggae 34 and 46, tapped at double time, now at the
+ *         one-drop level the app reports), offset-averaged .775 -> .781 with 158 -> 133 unstable
+ *         clip-offsets; held out .758 -> .760 (rock .86 -> .88; 5 fixed, 4 broken), offset-
+ *         averaged .750 -> .754, 196 -> 165 unstable. Partial versions (1 - a * alternation,
+ *         a = 0.25 / 0.5 / 0.75, or a hinge above 0.5 / 0.7) gave dev 393-396 of 498 and no rock
+ *         gain; gating on the kick band's off-beat ratio instead gained nothing. Cost: some fast
+ *         songs now come out at half tempo (the 4 held-out breaks are country, jazz and metal at
+ *         184-220 BPM), as does a synthetic skate-punk beat at 200 (kick on every beat, snare on
+ *         every off-beat; 160-190 stay right).
  *  -1.90  kick/snare (40 Hz-1 kHz) off-beat/beat ratio: kick and snare on the off-beats => too slow.
  *  -3.60  backbeat at half the tempo (backbeatAtHalf): T is twice a kick-snare backbeat.
  *   3     kick pulse (added after the fit, not refitted): kicks alike on every beat
@@ -1219,7 +1235,7 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
       const w = [
         kickAlt,
         offFull,
-        Math.max(0, offFull - OFFBEAT_KNEE) / (1 - OFFBEAT_KNEE),
+        (Math.max(0, offFull - OFFBEAT_KNEE) / (1 - OFFBEAT_KNEE)) * (1 - kickAlt),
         ksOff,
         backbeatAtHalf(ks, ke, ph, p),
         // Kick pulse: kicks alike on every beat (four on the floor), the kick band nearly silent

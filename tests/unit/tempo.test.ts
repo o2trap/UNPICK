@@ -333,6 +333,48 @@ describe("detectTempo", () => {
       expect(Math.abs(g.bpm - 95)).toBeLessThanOrEqual(0.5);
     });
 
+    // Driving rock: distorted power-chord chugs on every 8th note, as loud as the drums, so the
+    // off-beats are as strong as the beats. That used to read as a click track at half the tempo
+    // (95 -> 190, 105 -> 210, 115 -> 230), like GTZAN rock 98 (110.6 -> 221) and 15 (105 -> 209).
+    it("driving 8th-note rock with guitar chugs as loud as the drums is not doubled", () => {
+      /** A palm-muted power chord (root, fifth, octave; saw waves through a soft clipper). */
+      const addChug = (b: Float32Array, sr: number, at: number, amp: number, f: number, dur: number) => {
+        const n = Math.round(dur * sr);
+        for (let i = 0; i < n && at + i < b.length; i++) {
+          const t = i / sr;
+          let s = 0;
+          for (const m of [1, 1.5, 2]) s += ((f * m * t) % 1) * 2 - 1;
+          b[at + i] += amp * Math.tanh(4 * s) * Math.exp(-t / 0.08) * Math.min(1, t / 0.002);
+        }
+      };
+      const rock = (bpm: number, kick: (slot: number) => boolean, sr = 44100) => {
+        const r = rng(bpm);
+        const m = new Float32Array(Math.round(40 * sr));
+        const roots = [82.4, 110, 98, 73.4]; // E2 A2 G2 D2, a chord per bar
+        for (let i = 0; i < m.length; i++) m[i] = 0.002 * (r() * 2 - 1);
+        for (let k = 0; ; k++) {
+          const t = GROOVE_START + (k * 15) / bpm;
+          if (t >= 40) break;
+          const at = Math.round(t * sr), s = k % 16;
+          if (kick(s)) addKick(m, sr, at, 0.8);
+          if (s === 4 || s === 12) addSnare(m, sr, at, 0.6, r);
+          if (s % 2 === 0) {
+            addHat(m, sr, at, 0.3, r);
+            addChug(m, sr, at, 0.3, roots[Math.floor(k / 16) % 4], 30 / bpm);
+          }
+        }
+        return [m];
+      };
+      const everyBeat = (s: number) => s % 4 === 0;
+      const oneAndThree = (s: number) => s === 0 || s === 8;
+      for (const [bpm, kick] of [[95, everyBeat], [105, everyBeat], [115, everyBeat], [95, oneAndThree], [100, oneAndThree]] as const) {
+        const g = detectTempo(rock(bpm, kick), 44100)!;
+        expect(Math.abs(g.bpm - bpm)).toBeLessThanOrEqual(0.5);
+        expect(beatPhaseError(g, GROOVE_START)).toBeLessThan(0.05);
+        expect(g.beatsPerBar).toBe(4);
+      }
+    });
+
     // Identical kicks on every beat carry no meter. When the beat period is near a whole number
     // of frames / 3 (120 and 150 BPM at 48 kHz, 100 and 124 at 44.1 kHz) the kicks fall on the
     // frame grid at 3 recurring sub-frame offsets, and the few % of ripple that leaves in the
