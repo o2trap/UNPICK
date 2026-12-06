@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-06T03:19:00.454Z",
+  "date": "2026-12-06T12:52:43.010Z",
   "results": [
     {
       "name": "cross-origin isolated (multi-threaded WASM available)",
@@ -62,9 +62,9 @@
       "info": ""
     },
     {
-      "name": "song-44k-stereo.wav: instrument picker shows 4 instruments, none selected",
+      "name": "song-44k-stereo.wav: instrument picker shows 6 instruments, none selected",
       "ok": true,
-      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove guitar=false, Remove piano=false, Remove other=false"
     },
     {
       "name": "song-44k-stereo.wav: detected tempo 110 ± 1 BPM",
@@ -99,7 +99,7 @@
     {
       "name": "song-44k-stereo.wav: separation completes (Balanced)",
       "ok": true,
-      "info": "28.6 s for 12 s of audio"
+      "info": "22.5 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.wav: monitor switching enabled",
@@ -177,9 +177,9 @@
       "info": ""
     },
     {
-      "name": "song-44k-stereo.mp3: instrument picker shows 4 instruments, none selected",
+      "name": "song-44k-stereo.mp3: instrument picker shows 6 instruments, none selected",
       "ok": true,
-      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove guitar=false, Remove piano=false, Remove other=false"
     },
     {
       "name": "song-44k-stereo.mp3: selecting drums enables the process button",
@@ -194,7 +194,7 @@
     {
       "name": "song-44k-stereo.mp3: separation completes (Fast)",
       "ok": true,
-      "info": "19.0 s for 12 s of audio"
+      "info": "17.5 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.mp3: monitor switching enabled",
@@ -222,9 +222,9 @@
       "info": ""
     },
     {
-      "name": "song-48k-stereo.flac: instrument picker shows 4 instruments, none selected",
+      "name": "song-48k-stereo.flac: instrument picker shows 6 instruments, none selected",
       "ok": true,
-      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove guitar=false, Remove piano=false, Remove other=false"
     },
     {
       "name": "song-48k-stereo.flac: selecting drums enables the process button",
@@ -239,7 +239,7 @@
     {
       "name": "song-48k-stereo.flac: separation completes (High Quality)",
       "ok": true,
-      "info": "53.8 s for 12 s of audio"
+      "info": "45.3 s for 12 s of audio"
     },
     {
       "name": "ETA shown during separation",
@@ -272,9 +272,9 @@
       "info": ""
     },
     {
-      "name": "song-22k-mono.wav: instrument picker shows 4 instruments, none selected",
+      "name": "song-22k-mono.wav: instrument picker shows 6 instruments, none selected",
       "ok": true,
-      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove guitar=false, Remove piano=false, Remove other=false"
     },
     {
       "name": "song-22k-mono.wav: selecting drums enables the process button",
@@ -289,7 +289,7 @@
     {
       "name": "song-22k-mono.wav: separation completes (Fast)",
       "ok": true,
-      "info": "21.0 s for 12 s of audio"
+      "info": "27.8 s for 12 s of audio"
     },
     {
       "name": "song-22k-mono.wav: monitor switching enabled",
@@ -317,9 +317,9 @@
       "info": ""
     },
     {
-      "name": "song-44k-stereo.wav (bass only): instrument picker shows 4 instruments, none selected",
+      "name": "song-44k-stereo.wav (bass only): instrument picker shows 6 instruments, none selected",
       "ok": true,
-      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove guitar=false, Remove piano=false, Remove other=false"
     },
     {
       "name": "song-44k-stereo.wav (bass only): selecting bass enables the process button",
@@ -334,7 +334,7 @@
     {
       "name": "song-44k-stereo.wav (bass only): separation completes (Fast)",
       "ok": true,
-      "info": "20.0 s for 12 s of audio"
+      "info": "27.8 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.wav (bass only): monitor switching enabled",
@@ -369,7 +369,7 @@
     {
       "name": "model parts cached in Cache Storage (drums + bass only)",
       "ok": true,
-      "info": "drums 2, bass 2, vocals 0, other 0 parts; 8 entries"
+      "info": "drums 2, bass 2, vocals 0, other 0 parts; 9 entries"
     }
   ]
 }
