@@ -9,8 +9,21 @@ import type { ImportedAudio } from "@/types/audio";
 import type { Backend, Instrument, StemSet } from "@/types/separation";
 import type { BeatGrid, TempoStatus } from "@/types/tempo";
 import { analyzeTempo } from "@/lib/audio/tempo-analyzer";
+import {
+  INITIAL_FOLLOW,
+  activeStatus,
+  analysisCancelled,
+  analysisDone,
+  analysisFailed,
+  analysisStarted,
+  needsAnalysis,
+  selectSource,
+  type FollowSource,
+  type FollowState,
+  type FollowStep,
+} from "@/lib/audio/metronome-source";
 import { cachedModelSummary } from "@/lib/storage/model-cache";
-import { sortInstruments } from "@/lib/instrument-labels";
+import { resolveSelection, sortInstruments } from "@/lib/instrument-labels";
 import { useAudioUpload } from "@/hooks/useAudioUpload";
 import { useAudioProcessing, type RunOutcome } from "@/hooks/useAudioProcessing";
 import { useAudioPlayer } from "@/hooks/useAudioPlayer";
@@ -55,11 +68,18 @@ function useStudioState() {
   // Instruments the current playback/export result has removed (set only by process()).
   const [applied, setApplied] = useState<Instrument[]>([]);
   const [cachedModels, setCachedModels] = useState<Record<Instrument, boolean> | null>(null);
-  const [tempo, setTempo] = useState<TempoStatus>({ state: "idle" });
+  // Tempo detection per metronome source (full mix or a stem), cached for the current song.
+  const [follow, setFollowState] = useState<FollowState>(INITIAL_FOLLOW);
+  const followRef = useRef<FollowState>(INITIAL_FOLLOW);
+  // Instrument being separated only so the metronome can follow it (null: none).
+  const [metronomeSeparating, setMetronomeSeparating] = useState<Instrument | null>(null);
+  // Instrument whose separation for the metronome last failed (cleared by the next attempt or song).
+  const [metronomeSeparationFailed, setMetronomeSeparationFailed] = useState<Instrument | null>(null);
   const [grid, setGridState] = useState<BeatGrid | null>(null);
   const [metronome, setMetronomeState] = useState(false);
   const [metronomeVolume, setMetronomeVolumeState] = useState(0.6);
-  const tempoJob = useRef<{ token: number; abort: AbortController | null }>({ token: 0, abort: null });
+  /** Running detections per source; `song` changes on every import/clear so stale runs are ignored. */
+  const tempoJobs = useRef<{ song: number; aborts: Map<FollowSource, AbortController> }>({ song: 0, aborts: new Map() });
   /** The stem set last loaded into the playback engine (load() clears the engine's stems). */
   const engineStems = useRef<StemSet | null>(null);
 
@@ -87,10 +107,13 @@ function useStudioState() {
     void refreshCachedModels();
   }, [refreshCachedModels]);
 
+  /** Aborts every running detection and forgets all cached ones (new song or clear). */
   const stopTempo = useCallback(() => {
-    tempoJob.current.token++;
-    tempoJob.current.abort?.abort();
-    tempoJob.current.abort = null;
+    tempoJobs.current.song++;
+    for (const a of tempoJobs.current.aborts.values()) a.abort();
+    tempoJobs.current.aborts.clear();
+    followRef.current = INITIAL_FOLLOW;
+    setFollowState(INITIAL_FOLLOW);
   }, []);
   useEffect(() => stopTempo, [stopTempo]);
 
@@ -102,38 +125,58 @@ function useStudioState() {
     [player.engine],
   );
 
-  /** Detects tempo from the decoded PCM in a worker; superseded runs are aborted and ignored. */
-  const startTempo = useCallback(
-    (a: ImportedAudio) => {
-      stopTempo();
-      const token = tempoJob.current.token;
+  /** Applies a follow-state change, and the grid it switches to (if any). */
+  const stepFollow = useCallback(
+    (step: FollowStep | FollowState) => {
+      const st = "state" in step ? step : { state: step, grid: null };
+      followRef.current = st.state;
+      setFollowState(st.state);
+      if (st.grid) setGrid(st.grid);
+    },
+    [setGrid],
+  );
+
+  /**
+   * Detects tempo/beats of one source's audio (the mix, or a stem, downmixed) in a worker. The
+   * result is cached for the song; it replaces the grid only when it belongs to the source in use
+   * or to the source the user is waiting for.
+   */
+  const analyseSource = useCallback(
+    (source: FollowSource, channels: Float32Array[], sampleRate: number) => {
+      const jobs = tempoJobs.current;
+      jobs.aborts.get(source)?.abort();
+      const song = jobs.song;
       const abort = new AbortController();
-      tempoJob.current.abort = abort;
-      setTempo({ state: "analysing" });
-      setGridState(null);
-      analyzeTempo(a.pcm.channels, a.pcm.sampleRate, abort.signal).then(
+      jobs.aborts.set(source, abort);
+      stepFollow(analysisStarted(followRef.current, source));
+      const live = () => song === tempoJobs.current.song && tempoJobs.current.aborts.get(source) === abort;
+      analyzeTempo(channels, sampleRate, abort.signal).then(
         (detected) => {
-          if (token !== tempoJob.current.token) return;
-          tempoJob.current.abort = null;
-          if (!detected) {
-            // Silence, very short clips or beatless audio: no tempo is invented. The metronome
-            // controls let the user type or tap one, which creates a manual grid.
-            setTempo({ state: "error", message: "No steady beat was found in this audio." });
-            return;
-          }
-          setTempo({ state: "ready", detected });
-          setGrid(detected);
+          if (!live()) return;
+          tempoJobs.current.aborts.delete(source);
+          // Silence, beatless audio or a sparse stem: no tempo is invented. With no grid at all the
+          // metronome controls let the user type or tap one, which creates a manual grid.
+          stepFollow(analysisDone(followRef.current, source, detected));
         },
         (e: unknown) => {
-          if (token !== tempoJob.current.token) return;
-          tempoJob.current.abort = null;
-          if (e instanceof Error && e.name === "AbortError") return;
-          setTempo({ state: "error", message: e instanceof Error ? e.message : "Tempo detection failed." });
-          // grid stays null until the user types or taps a tempo (MetronomeControls creates it).
+          if (!live()) return;
+          tempoJobs.current.aborts.delete(source);
+          if (e instanceof Error && e.name === "AbortError") stepFollow(analysisCancelled(followRef.current, source));
+          else stepFollow(analysisFailed(followRef.current, source, e instanceof Error ? e.message : "Tempo detection failed."));
         },
       );
     },
-    [stopTempo, setGrid],
+    [stepFollow],
+  );
+
+  /** New song: forget every source's detection and analyse the full mix. */
+  const startTempo = useCallback(
+    (a: ImportedAudio) => {
+      stopTempo();
+      setGridState(null);
+      analyseSource("mix", a.pcm.channels, a.pcm.sampleRate);
+    },
+    [stopTempo, analyseSource],
   );
 
   const onImported = useCallback(
@@ -142,6 +185,8 @@ function useStudioState() {
       processing.reset();
       exporter.abort();
       setStem(null);
+      setMetronomeSeparating(null);
+      setMetronomeSeparationFailed(null);
       setSelectedState([]);
       setApplied([]);
       setAudio(a);
@@ -178,7 +223,8 @@ function useStudioState() {
 
   const setSelected = useCallback(
     (next: Instrument[]) => {
-      setSelectedState(sortInstruments(next));
+      // Overlap rule: with "other" selected, guitar/piano (already inside it) are dropped.
+      setSelectedState(resolveSelection(next));
       // A finished run's status/error describes the old selection; show the hint for the new one.
       processing.clearStatus();
     },
@@ -191,7 +237,8 @@ function useStudioState() {
    */
   const process = useCallback(async () => {
     if (!audio) return;
-    const want = sortInstruments(selected);
+    // Never subtract a part twice: "other" already contains guitar and piano.
+    const want = resolveSelection(selected);
     if (want.length === 0) return;
     const quality = prefs.quality;
     const reusable = stem && stem.quality === quality ? stem : null;
@@ -260,7 +307,8 @@ function useStudioState() {
     exporter.abort();
     player.engine?.stop();
     stopTempo();
-    setTempo({ state: "idle" });
+    setMetronomeSeparating(null);
+    setMetronomeSeparationFailed(null);
     setGrid(null);
     setStem(null);
     engineStems.current = null; // the next load() clears the engine's stems
@@ -288,15 +336,72 @@ function useStudioState() {
 
   const setMetronome = useCallback((on: boolean) => { player.engine?.setMetronome(on); setMetronomeState(on); }, [player.engine]);
   const setMetronomeVolume = useCallback((v: number) => { player.engine?.setMetronomeVolume(v); setMetronomeVolumeState(v); }, [player.engine]);
+  const tempo: TempoStatus = activeStatus(follow);
   const resetGrid = useCallback(() => {
-    if (tempo.state === "ready") setGrid(tempo.detected);
-  }, [tempo, setGrid]);
+    const t = activeStatus(followRef.current);
+    if (t.state === "ready") setGrid(t.detected);
+  }, [setGrid]);
+
+  /**
+   * Makes the metronome follow `source`. A cached detection switches at once; a separated stem
+   * with no detection yet is analysed first (the current grid stays until it is ready). A stem
+   * that is not separated is ignored here: see separateForMetronome.
+   */
+  const setFollowSource = useCallback(
+    (source: FollowSource) => {
+      if (!audio) return;
+      const channels = source === "mix" ? audio.pcm.channels : stem?.stems[source];
+      // Without audio only a cached detection can be used (stems replaced by a run at another quality).
+      if (!channels?.length && followRef.current.results[source]?.state !== "ready") return;
+      stepFollow(selectSource(followRef.current, source));
+      if (channels?.length && followRef.current.pending === source && needsAnalysis(followRef.current, source)) analyseSource(source, channels, audio.pcm.sampleRate);
+    },
+    [audio, stem, stepFollow, analyseSource],
+  );
+
+  /**
+   * Separates one instrument only so the metronome can follow it: the same separation pipeline and
+   * stem set as removal (so removing it later is instant), but nothing is removed from what you
+   * hear. It runs at the quality of the stems already held (so they stay one set), else at the
+   * chosen quality. Progress and Cancel show in the Song panel like any separation.
+   */
+  const separateForMetronome = useCallback(
+    async (inst: Instrument) => {
+      if (!audio || stem?.stems[inst]?.length) return;
+      const quality = stem?.quality ?? prefs.quality;
+      setMetronomeSeparating(inst);
+      setMetronomeSeparationFailed(null);
+      let outcome: RunOutcome;
+      try {
+        outcome = await processing.run(audio.pcm, { quality, backend: prefs.backend, instruments: [inst] });
+      } finally {
+        void refreshCachedModels();
+      }
+      if (outcome.status === "superseded") return; // a new song or another run replaced it
+      setMetronomeSeparating(null);
+      if (outcome.status === "failed") setMetronomeSeparationFailed(inst);
+      const got = outcome.status === "complete" ? outcome.result.stems : outcome.partial;
+      const channels = got[inst];
+      if (!channels?.length) return;
+      void requestPersistentStorage({ allowPrompt: false });
+      const backend = outcome.status === "complete" ? outcome.result.backend : (outcome.backend ?? "wasm");
+      const elapsedSec = outcome.status === "complete" ? outcome.result.elapsedSec : 0;
+      setStem((old) =>
+        old && old.quality === quality
+          ? { ...old, stems: { ...old.stems, ...got }, backend, elapsedSec }
+          : old ?? { stems: got, backend, elapsedSec, quality },
+      );
+      stepFollow(selectSource(followRef.current, inst));
+      if (followRef.current.pending === inst && needsAnalysis(followRef.current, inst)) analyseSource(inst, channels, audio.pcm.sampleRate);
+    },
+    [audio, stem, prefs.quality, prefs.backend, processing, refreshCachedModels, stepFollow, analyseSource],
+  );
 
   return {
     audio, stem, prefs, setPrefs, render, setRender, caps,
     upload, processing, player, exporter, process, clear,
     selected, setSelected, applied, cachedModels, refreshCachedModels,
-    tempo, grid, setGrid, resetGrid, metronome, setMetronome, metronomeVolume, setMetronomeVolume,
+    tempo, grid, setGrid, resetGrid, follow, setFollowSource, separateForMetronome, metronomeSeparating, metronomeSeparationFailed, metronome, setMetronome, metronomeVolume, setMetronomeVolume,
     mode, setMode, volume, setVolume, muted, setMuted, loop, setLoop, loopRegion, setLoopRegion,
   };
 }

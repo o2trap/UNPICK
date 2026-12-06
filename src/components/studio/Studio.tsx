@@ -35,7 +35,7 @@ export function Studio() {
         </div>
         <ul className="mx-auto mt-14 grid max-w-4xl gap-4 sm:grid-cols-3">
           {[
-            { icon: AudioLines, title: "Real source separation", body: "Meta's HTDemucs v4 models for drums, bass, vocals and other — the same networks used in pro stem tools, not an EQ trick. Each ~90 MB model downloads the first time you remove that instrument, then stays cached." },
+            { icon: AudioLines, title: "Real source separation", body: "Meta's HTDemucs v4 models for drums, bass, vocals, guitar, piano and other — the same networks used in pro stem tools, not an EQ trick. Each model (about 60–90 MB) downloads the first time you remove one of its instruments, then stays cached." },
             { icon: ShieldCheck, title: "100% on-device", body: "No uploads, no servers, no accounts. Files are read into this tab's memory only." },
             { icon: Cpu, title: "WebGPU accelerated", body: "Uses your GPU where the browser supports WebGPU, with a multi-threaded WebAssembly fallback. Tempo detection and the metronome work instantly, before any model runs." },
           ].map(({ icon: Icon, title, body }) => (

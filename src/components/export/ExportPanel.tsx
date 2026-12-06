@@ -8,6 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useStudio } from "@/components/studio/StudioProvider";
 import { estimateSize, mp3OutputRate } from "@/lib/audio/audio-encoder";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
+import { displayBpm } from "@/lib/audio/metronome";
+import { sourceNoun } from "@/lib/audio/metronome-source";
 import type { ExportFormat, Mp3Bitrate } from "@/types/audio";
 import type { RenderTrack } from "@/lib/audio/audio-reconstruction";
 import type { ExportRequest } from "@/workers/export.worker";
@@ -94,7 +96,7 @@ export function ExportPanel() {
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 {s.grid
                   ? s.metronomeVolume > 0
-                    ? `Mixes a click at ${s.grid.bpm.toFixed(1)} BPM into the file, at the metronome volume (${Math.round(s.metronomeVolume * 100)}%).`
+                    ? `Mixes a click at ${displayBpm(s.grid).toFixed(1)} BPM${s.follow.source !== "mix" ? `, following the ${sourceNoun(s.follow.source)},` : s.grid.beats ? " (following the tempo drift)" : ""} into the file, at the metronome volume (${Math.round(s.metronomeVolume * 100)}%).`
                     : "The metronome volume is 0% — raise it in the player to include clicks."
                   : s.tempo.state === "analysing"
                     ? "Available once tempo detection finishes."

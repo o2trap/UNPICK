@@ -22,6 +22,7 @@
 import type { Instrument, StemSet } from "@/types/separation";
 import { INSTRUMENTS } from "@/types/separation";
 import type { BeatGrid } from "@/types/tempo";
+import { resolveSelection } from "@/lib/instrument-labels";
 import { beatsInRange, makeClick } from "./metronome";
 
 export type MonitorMode = "original" | "result" | "removed";
@@ -239,9 +240,12 @@ export class PlaybackEngine {
     this.emit();
   }
 
-  /** Instruments removed from the mix in "result" mode and soloed in "removed" mode. */
+  /**
+   * Instruments removed from the mix in "result" mode and soloed in "removed" mode. Overlaps are
+   * resolved (resolveSelection), so with "other" removed guitar/piano are never subtracted twice.
+   */
   setRemoved(instruments: readonly Instrument[]) {
-    this.removed = INSTRUMENTS.filter((id) => instruments.includes(id));
+    this.removed = resolveSelection(instruments);
     this.applyGains();
     this.emit();
   }

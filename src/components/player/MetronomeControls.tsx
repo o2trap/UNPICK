@@ -1,13 +1,37 @@
 "use client";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, Hand, Loader2, Metronome, RotateCcw } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AlertTriangle, AudioLines, ChevronLeft, ChevronRight, Hand, Loader2, Metronome, RotateCcw, Scissors } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { fitTaps, gridFromTaps, MAX_METRONOME_BPM, MIN_METRONOME_BPM, shiftDownbeat, withBpm } from "@/lib/audio/metronome";
+import { changeMeter, displayBpm, fitTaps, gridFromTaps, MAX_METRONOME_BPM, METER_CHOICES, MIN_METRONOME_BPM, scaleTempo, shiftDownbeat, withBpm, type MeterUndo } from "@/lib/audio/metronome";
 import { MANUAL_BEAT_GRID } from "@/lib/audio/tempo";
 import type { BeatGrid, TempoStatus } from "@/types/tempo";
+import type { Instrument } from "@/types/separation";
+import { sourceLabel, sourceNoun, type FollowChoice, type FollowSource } from "@/lib/audio/metronome-source";
 import { cn } from "@/lib/utils";
+
+/** "Metronome follows" selector: the full mix or one stem. */
+export interface FollowControls {
+  /** Full mix first, then every instrument (see followChoices). */
+  choices: FollowChoice[];
+  /** The source the grid in use was detected from. */
+  source: FollowSource;
+  /** A picked source whose detection is still running (the grid stays the current source's). */
+  pending: FollowSource | null;
+  /** An instrument being separated for the metronome, with 0..1 progress. */
+  separating: { instrument: Instrument; fraction: number } | null;
+  /** A separation can start now (none running, and the track is not too long for this device). */
+  canSeparate: boolean;
+  /** Why a separation cannot start now (shown when canSeparate is false). */
+  separateBlocked?: string;
+  /** An instrument whose separation for the metronome failed (details in the Song panel). */
+  separationFailed?: Instrument | null;
+  /** Short note on what separating costs, e.g. "downloads 80 MB once". */
+  separateNote(inst: Instrument): string;
+  onSelect(source: FollowSource): void;
+  onSeparate(inst: Instrument): void;
+}
 
 export interface MetronomeControlsProps {
   status: TempoStatus;
@@ -26,6 +50,8 @@ export interface MetronomeControlsProps {
    * during playback set the beat phase as well as the BPM.
    */
   getSongTime?: () => number | null;
+  /** When given, shows the "Metronome follows" selector. */
+  follow?: FollowControls;
   className?: string;
 }
 
@@ -51,11 +77,159 @@ export function parseBpm(text: string): number | null {
 }
 
 function sameGrid(a: BeatGrid, b: BeatGrid): boolean {
-  return Math.abs(a.bpm - b.bpm) < 1e-6 && Math.abs(a.firstBeat - b.firstBeat) < 1e-6 && a.beatsPerBar === b.beatsPerBar;
+  return (
+    Math.abs(a.bpm - b.bpm) < 1e-6 &&
+    Math.abs(a.firstBeat - b.firstBeat) < 1e-6 &&
+    a.beatsPerBar === b.beatsPerBar &&
+    a.beats === b.beats &&
+    (a.beats ? a.downbeatIndex === b.downbeatIndex : true)
+  );
 }
 
 const smallBtn =
   "inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5";
+
+/**
+ * "Metronome follows: Full mix / Drums / Bass / …". Separated stems switch the clicks to that
+ * stem's beats (detected once, then cached); a stem that is not separated yet can be separated
+ * just for the metronome, without removing it from what you hear.
+ */
+function FollowSelector({ follow }: { follow: FollowControls }) {
+  const labelId = useId();
+  const statusId = useId();
+  const [offerPick, setOffer] = useState<Instrument | null>(null);
+  const [notePick, setNote] = useState<FollowSource | null>(null);
+  const { choices, source, pending, separating } = follow;
+  // Derived from the current choices so an offer or a "no beat" note never outlives what it
+  // describes (the stem got separated meanwhile, or another song was loaded).
+  const offerChoice = offerPick ? choices.find((c) => c.source === offerPick && !c.available && c.state !== "error") : undefined;
+  const offer = offerChoice ? offerPick : null;
+  const noteChoice = notePick ? choices.find((c) => c.source === notePick && c.state === "error") : undefined;
+  const note = noteChoice ? (noteChoice.message ?? `The ${sourceNoun(noteChoice.source)} cannot be followed.`) : null;
+
+  const pick = (c: FollowChoice) => {
+    setNote(null);
+    if (c.state === "error") {
+      setOffer(null);
+      setNote(c.source);
+      return;
+    }
+    if (!c.available) {
+      // Only instruments can be unavailable: the mix always has audio.
+      setOffer(c.source === "mix" ? null : c.source);
+      return;
+    }
+    setOffer(null);
+    follow.onSelect(c.source);
+  };
+
+  // A running separation/detection and the answer to the last click are shown together, so a
+  // chip clicked while something runs still gets its answer at once (not after the run ends).
+  let progress: ReactNode = null;
+  if (separating) {
+    progress = (
+      <span className="inline-flex items-center gap-1.5">
+        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        Separating the {sourceNoun(separating.instrument)} for the metronome… {Math.round(separating.fraction * 100)}%
+        <span className="hidden sm:inline"> (Cancel in the Song panel)</span>
+      </span>
+    );
+  } else if (pending) {
+    progress = (
+      <span className="inline-flex items-center gap-1.5">
+        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        Finding the beat in the {sourceNoun(pending)}…
+      </span>
+    );
+  }
+  let detail: ReactNode = null;
+  if (offer) {
+    const extra = follow.separateNote(offer);
+    detail = (
+      <span className="flex flex-wrap items-center gap-2">
+        <span>
+          The {sourceLabel(offer)} stem is not separated yet. Separate it so the clicks can follow it; nothing is removed from what you hear.
+        </span>
+        <button type="button" className={cn(smallBtn, "border-[#8b5cf6]/60 text-[#c4b5fd]")} disabled={!follow.canSeparate} onClick={() => { follow.onSeparate(offer); setOffer(null); }}>
+          <Scissors aria-hidden="true" />
+          Separate {sourceNoun(offer)}
+          {extra && <span className="font-normal text-muted-foreground">· {extra}</span>}
+        </button>
+        <button type="button" className={smallBtn} onClick={() => setOffer(null)}>
+          Not now
+        </button>
+        {!follow.canSeparate && <span className="text-muted-foreground">{follow.separateBlocked ?? "Wait for the current separation to finish."}</span>}
+      </span>
+    );
+  } else if (follow.separationFailed && !choices.find((c) => c.source === follow.separationFailed)?.available) {
+    detail = (
+      <span className="inline-flex items-center gap-1.5 text-amber-300">
+        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+        Separating the {sourceNoun(follow.separationFailed)} failed, so the clicks still follow the {sourceNoun(source)}. See the Song panel for details.
+      </span>
+    );
+  } else if (note) {
+    detail = (
+      <span className="inline-flex items-center gap-1.5 text-amber-300">
+        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+        {note}
+      </span>
+    );
+  }
+  const status: ReactNode = progress || detail ? (
+    <>
+      {progress && <div>{progress}</div>}
+      {detail && <div className={progress ? "mt-2" : undefined}>{detail}</div>}
+    </>
+  ) : null;
+
+  return (
+    <div className="mt-3 border-t border-border pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span id={labelId} className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <AudioLines className="size-3.5" aria-hidden="true" />
+          Clicks follow
+        </span>
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-labelledby={labelId} aria-describedby={status ? statusId : undefined}>
+          {choices.map((c) => {
+            const active = c.source === source;
+            const waiting = c.source === pending || (separating?.instrument === c.source);
+            const off = !c.available || c.state === "error";
+            return (
+              <button
+                key={c.source}
+                type="button"
+                aria-pressed={active}
+                aria-busy={waiting || undefined}
+                aria-label={
+                  c.state === "error"
+                    ? `${c.label} (no steady beat found)`
+                    : !c.available
+                      ? `${c.label} (not separated yet)`
+                      : c.label
+                }
+                title={c.state === "error" ? c.message : !c.available ? `Separate the ${c.label} stem to follow it` : undefined}
+                onClick={() => pick(c)}
+                className={cn(
+                  smallBtn,
+                  active && "border-[#8b5cf6] bg-[#8b5cf6]/15 text-[#c4b5fd] hover:bg-[#8b5cf6]/25",
+                  !active && off && "border-dashed text-muted-foreground",
+                  !active && c.state === "error" && "line-through decoration-muted-foreground/60",
+                )}
+              >
+                {waiting ? <Loader2 className="animate-spin" aria-hidden="true" /> : !c.available && c.state !== "error" ? <Scissors aria-hidden="true" /> : null}
+                {c.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div id={statusId} aria-live="polite" className="mt-2 text-xs text-foreground empty:hidden">
+        {status}
+      </div>
+    </div>
+  );
+}
 
 function ConfidenceMeter({ confidence }: { confidence: number }) {
   const level = confidenceLevel(confidence);
@@ -80,7 +254,7 @@ function ConfidenceMeter({ confidence }: { confidence: number }) {
  * Tempo readout + editor and metronome switches. Purely presentational: every change goes out
  * through the callbacks; the caller owns the grid, the on/off state and the volume.
  */
-export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume, onGridChange, onReset, getSongTime, className }: MetronomeControlsProps) {
+export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume, onGridChange, onReset, getSongTime, follow, className }: MetronomeControlsProps) {
   const ids = { bpm: useId(), sw: useId(), vol: useId(), err: useId() };
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -88,6 +262,7 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
   /** Wall-clock (performance.now() / 1000) and song time (null when not playing) of each tap. */
   const taps = useRef<{ wall: number; song: number | null }[]>([]);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const meterUndo = useRef<MeterUndo | null>(null);
 
   useEffect(() => () => {
     if (tapTimer.current) clearTimeout(tapTimer.current);
@@ -100,7 +275,7 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
   // Without a grid (detection failed or found no beat) the tempo can still be typed or tapped;
   // that creates a manual grid.
   const editable = usable || status.state === "error";
-  const shownBpm = draft ?? (grid ? grid.bpm.toFixed(1) : "");
+  const shownBpm = draft ?? (grid ? displayBpm(grid).toFixed(1) : "");
 
   const commit = (text: string) => {
     if (!editable) return;
@@ -117,7 +292,7 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
     }
     // The field shows the tempo rounded to 0.1: an unchanged field (e.g. focus then blur) must
     // not replace an exact detected tempo such as 119.98 with 120.0.
-    if (Math.abs(bpm - round1(grid.bpm)) < 1e-6) return;
+    if (Math.abs(bpm - round1(displayBpm(grid))) < 1e-6) return;
     onGridChange(withBpm(grid, bpm));
   };
 
@@ -166,10 +341,20 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
     }
   };
 
-  const scale = (factor: number) => {
+  const setMeter = (n: number) => {
     if (!grid) return;
-    // Exact, not rounded: rounding would make the clicks drift against the music over a song.
-    onGridChange(withBpm(grid, grid.bpm * factor));
+    // Keeps the downbeat of the bar being played (or the first bar when stopped); switching
+    // straight back restores the previous grid exactly.
+    const r = changeMeter(grid, n, getSongTime?.() ?? 0, meterUndo.current);
+    meterUndo.current = r.undo;
+    if (r.grid !== grid) onGridChange(r.grid);
+  };
+
+  const scale = (factor: 0.5 | 2) => {
+    if (!grid) return;
+    // Exact, not rounded: rounding would make the clicks drift against the music over a song. A
+    // beat map (clicks that follow the band's drift) is kept: every other beat, or midpoints added.
+    onGridChange(scaleTempo(grid, factor));
     setDraft(null);
     setInvalid(false);
   };
@@ -197,14 +382,21 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
             {!detected && grid && (
               <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Manual</span>
-                <span className="font-mono text-sm text-foreground tabular">{grid.bpm.toFixed(1)} BPM</span>
+                <span className="font-mono text-sm text-foreground tabular">{displayBpm(grid).toFixed(1)} BPM</span>
                 {status.state === "error" && <span className="text-[11px] text-muted-foreground">(no tempo detected)</span>}
               </span>
             )}
             {detected && (
               <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Detected</span>
-                <span className="font-mono text-sm text-foreground tabular">{detected.bpm.toFixed(1)} BPM</span>
+                <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Detected{follow && follow.source !== "mix" ? ` · ${sourceLabel(follow.source)}` : ""}
+                </span>
+                <span className="font-mono text-sm text-foreground tabular">{displayBpm(detected).toFixed(1)} BPM</span>
+                {detected.beats && (
+                  <span className="text-[11px] text-muted-foreground" title="The tempo drifts like a live band's: the clicks follow the beats (BPM shown is the median).">
+                    follows tempo drift
+                  </span>
+                )}
                 <ConfidenceMeter confidence={detected.confidence} />
               </span>
             )}
@@ -305,6 +497,23 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
           </button>
         </div>
 
+        <div className="flex items-center gap-1" role="group" aria-label="Beats per bar">
+          <span className="hidden text-xs text-muted-foreground sm:inline">Meter</span>
+          {METER_CHOICES.map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={cn(smallBtn, grid?.beatsPerBar === n && "border-[#8b5cf6] bg-[#8b5cf6]/15 text-[#c4b5fd] hover:bg-[#8b5cf6]/25")}
+              disabled={!usable}
+              aria-pressed={grid?.beatsPerBar === n}
+              aria-label={`${n}/4 (${n} beats per bar)`}
+              onClick={() => setMeter(n)}
+            >
+              {n}/4
+            </button>
+          ))}
+        </div>
+
         {edited && (
           <button
             type="button"
@@ -320,6 +529,8 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
           </button>
         )}
       </div>
+
+      {follow && <FollowSelector follow={follow} />}
 
       {invalid && (
         <p id={`${ids.bpm}-err`} role="alert" className="mt-2 text-xs text-destructive">

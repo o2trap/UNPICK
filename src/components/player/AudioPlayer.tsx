@@ -4,8 +4,11 @@ import { Headphones, Keyboard } from "lucide-react";
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import { useStudio } from "@/components/studio/StudioProvider";
 import { computeMixPeaks, sumStems } from "@/lib/audio/audio-buffer-utils";
-import { trackNames } from "@/lib/instrument-labels";
-import { MetronomeControls } from "./MetronomeControls";
+import { formatDownloadSize, trackNames } from "@/lib/instrument-labels";
+import { followChoices } from "@/lib/audio/metronome-source";
+import { STEM_MODELS } from "@/lib/separation/model-config";
+import { resourceWarning } from "@/lib/device";
+import { MetronomeControls, type FollowControls } from "./MetronomeControls";
 import { Waveform } from "./Waveform";
 import { PlaybackControls } from "./PlaybackControls";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -36,6 +39,22 @@ export function AudioPlayer() {
     return computeMixPeaks(s.audio.pcm.channels, removedSum, a, b, BUCKETS);
   }, [s.audio, removedSum, s.mode, reductionForPeaks]);
   const names = trackNames(s.applied);
+
+  const p = s.processing.progress;
+  const separationRunning = !["idle", "complete", "cancelled", "error"].includes(p.stage);
+  const tooLong = s.audio ? resourceWarning(s.audio.info.durationSec, s.audio.info.sampleRate, s.caps, 1, s.audio.info.channelCount)?.level === "block" : true;
+  const follow: FollowControls = {
+    choices: followChoices(s.follow, s.stem?.stems),
+    source: s.follow.source,
+    pending: s.follow.pending,
+    separating: s.metronomeSeparating ? { instrument: s.metronomeSeparating, fraction: separationRunning ? p.fraction : 0 } : null,
+    canSeparate: !separationRunning && !tooLong,
+    separateBlocked: separationRunning ? "Wait for the current separation to finish." : tooLong ? "This track is too long to separate on this device." : undefined,
+    separationFailed: s.metronomeSeparationFailed,
+    separateNote: (i) => (s.cachedModels?.[i] ? "" : `${formatDownloadSize(STEM_MODELS[i].totalBytes)} download`),
+    onSelect: s.setFollowSource,
+    onSeparate: (i) => void s.separateForMetronome(i),
+  };
 
   if (!s.audio || !peaks) return null;
   return (
@@ -75,6 +94,7 @@ export function AudioPlayer() {
           onGridChange={s.setGrid}
           onReset={s.resetGrid}
           getSongTime={() => s.player.engine?.audiblePosition ?? null}
+          follow={follow}
         />
       </div>
     </Panel>

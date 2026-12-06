@@ -187,7 +187,7 @@ try {
     check(`${label}: process button disabled until an instrument is selected`, await selectBtn.isDisabled());
     const cards = page.getByRole("checkbox", { name: /^Remove / });
     const states = await cards.evaluateAll((els) => els.map((e) => `${e.getAttribute("aria-label")}=${e.getAttribute("aria-checked")}`));
-    check(`${label}: instrument picker shows 4 instruments, none selected`, states.length === 4 && states.every((x) => x.endsWith("=false")), states.join(", "));
+    check(`${label}: instrument picker shows 6 instruments, none selected`, states.length === 6 && states.every((x) => x.endsWith("=false")), states.join(", "));
 
     if (first) {
       // Tempo detection runs on import; the fixture is exactly 110 BPM.

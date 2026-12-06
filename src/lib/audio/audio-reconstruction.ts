@@ -14,6 +14,7 @@
  */
 import type { Instrument, StemSet } from "@/types/separation";
 import type { BeatGrid } from "@/types/tempo";
+import { resolveSelection } from "@/lib/instrument-labels";
 import { dbToGain, peakOf } from "./audio-buffer-utils";
 import { integratedLoudness } from "./loudness";
 import { beatsInRange, clickLength, mixClicks } from "./metronome";
@@ -60,13 +61,13 @@ export interface RenderReport {
   loudnessLufs?: number;
 }
 
-/** The removed instruments in a stable order, each required to have a stem. */
+/**
+ * The removed instruments in canonical order, each required to have a stem. Overlaps are
+ * resolved first (resolveSelection): with "other" removed, guitar/piano are not subtracted again.
+ */
 function removedStems(stems: StemSet, removed: readonly Instrument[]): Float32Array[][] {
   const out: Float32Array[][] = [];
-  const seen = new Set<Instrument>();
-  for (const id of removed) {
-    if (seen.has(id)) continue;
-    seen.add(id);
+  for (const id of resolveSelection(removed)) {
     const s = stems[id];
     if (!s || !s.length) throw new Error(`No separated ${id} stem is available.`);
     out.push(s);

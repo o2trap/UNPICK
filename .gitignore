@@ -44,3 +44,6 @@ tests/e2e/.output/
 # runtime assets copied from node_modules by scripts/copy-runtime-assets.mjs
 /public/ort/
 /public/encoders/
+
+# tempo evaluation data (scripts/tempo/get-data.sh)
+scripts/tempo/.data/

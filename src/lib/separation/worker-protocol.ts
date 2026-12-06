@@ -39,13 +39,27 @@ export function normaliseInstruments(list: readonly string[] | undefined): Instr
 }
 
 /** Noun used in "Downloading … model". */
-export const MODEL_NOUN: Record<Instrument, string> = { drums: "drums", bass: "bass", vocals: "vocals", other: "other-instruments" };
+export const MODEL_NOUN: Record<Instrument, string> = { drums: "drums", bass: "bass", vocals: "vocals", guitar: "guitar", piano: "piano", other: "other-instruments" };
 /** Noun used in "Separating …". */
-export const STEM_NOUN: Record<Instrument, string> = { drums: "drums", bass: "bass", vocals: "vocals", other: "other instruments" };
+export const STEM_NOUN: Record<Instrument, string> = { drums: "drums", bass: "bass", vocals: "vocals", guitar: "guitar", piano: "piano", other: "other instruments" };
 
+/** "drums" / "guitar + piano": the model noun for a run that yields `stems`. */
+export function modelNoun(stems: readonly Instrument[]): string {
+  return normaliseInstruments(stems).map((i) => MODEL_NOUN[i]).join(" + ");
+}
+/** "drums" / "guitar + piano": what a run that yields `stems` is separating. */
+export function stemNoun(stems: readonly Instrument[]): string {
+  return normaliseInstruments(stems).map((i) => STEM_NOUN[i]).join(" + ");
+}
+
+/**
+ * One entry per model run (not per instrument): guitar and piano come from one run of one model,
+ * so they share an entry, its download and its inference windows.
+ */
 export interface InstrumentPlan {
-  id: Instrument;
-  /** Inference windows this instrument needs (identical audio, so equal for every instrument). */
+  /** Model (or instrument) id, for diagnostics. */
+  id: string;
+  /** Inference windows this run needs (identical audio, so equal for every run). */
   segments: number;
   /** Bytes still to download for this model (0 when it is already in Cache Storage). */
   downloadBytes: number;
@@ -55,7 +69,9 @@ export interface InstrumentPlan {
 
 /**
  * Work-unit accounting for one multi-instrument job, so the progress bar and ETA are derived
- * from real work: downloaded bytes and finished inference windows.
+ * from real work: downloaded bytes and finished inference windows. Index `i` in the methods
+ * below is the model run (see planModelRuns), so a run that yields two stems costs one download
+ * and one set of windows, not two.
  *
  * Unit costs: 1 unit = one inference window. Downloading costs one unit per BYTES_PER_UNIT bytes
  * (an ~90 MB model ≈ 11 units), loading a cached model and starting the runtime costs
