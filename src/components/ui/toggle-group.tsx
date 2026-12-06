@@ -7,48 +7,50 @@ import { ToggleGroup as ToggleGroupPrimitive } from "radix-ui"
 
 import { toggleVariants } from "@/components/ui/toggle"
 
+/*
+ * Segmented selector: joined keys sharing one control-edge border. The active key gets a
+ * lit orange LED, foreground text and a raised face; inactive keys are muted with an
+ * unlit LED. Pass `led={false}` for icon-only groups.
+ */
 const ToggleGroupContext = React.createContext<
   VariantProps<typeof toggleVariants> & {
-    spacing?: number
     orientation?: "horizontal" | "vertical"
+    led?: boolean
   }
 >({
   size: "default",
-  variant: "default",
-  spacing: 2,
+  variant: "outline",
   orientation: "horizontal",
+  led: true,
 })
 
 function ToggleGroup({
   className,
-  variant,
+  variant = "outline",
   size,
-  spacing = 2,
   orientation = "horizontal",
+  led = true,
   children,
   ...props
 }: React.ComponentProps<typeof ToggleGroupPrimitive.Root> &
   VariantProps<typeof toggleVariants> & {
-    spacing?: number
     orientation?: "horizontal" | "vertical"
+    led?: boolean
   }) {
   return (
     <ToggleGroupPrimitive.Root
       data-slot="toggle-group"
       data-variant={variant}
       data-size={size}
-      data-spacing={spacing}
       data-orientation={orientation}
-      style={{ "--gap": spacing } as React.CSSProperties}
+      orientation={orientation}
       className={cn(
-        "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-vertical:flex-col data-vertical:items-stretch",
+        "group/toggle-group inline-flex w-fit flex-row items-stretch overflow-hidden rounded-md border border-control-edge data-vertical:flex-col",
         className
       )}
       {...props}
     >
-      <ToggleGroupContext.Provider
-        value={{ variant, size, spacing, orientation }}
-      >
+      <ToggleGroupContext.Provider value={{ variant, size, orientation, led }}>
         {children}
       </ToggleGroupContext.Provider>
     </ToggleGroupPrimitive.Root>
@@ -58,8 +60,8 @@ function ToggleGroup({
 function ToggleGroupItem({
   className,
   children,
-  variant = "default",
-  size = "default",
+  variant,
+  size,
   ...props
 }: React.ComponentProps<typeof ToggleGroupPrimitive.Item> &
   VariantProps<typeof toggleVariants>) {
@@ -70,17 +72,22 @@ function ToggleGroupItem({
       data-slot="toggle-group-item"
       data-variant={context.variant || variant}
       data-size={context.size || size}
-      data-spacing={context.spacing}
       className={cn(
-        "shrink-0 group-data-[spacing=0]/toggle-group:rounded-none group-data-[spacing=0]/toggle-group:px-2 focus:z-10 focus-visible:z-10 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-end]:pr-1.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-1.5 group-data-horizontal/toggle-group:data-[spacing=0]:first:rounded-l-lg group-data-vertical/toggle-group:data-[spacing=0]:first:rounded-t-lg group-data-horizontal/toggle-group:data-[spacing=0]:last:rounded-r-lg group-data-vertical/toggle-group:data-[spacing=0]:last:rounded-b-lg group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l-0 group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:border-t-0 group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-t",
         toggleVariants({
           variant: context.variant || variant,
           size: context.size || size,
         }),
+        "shrink-0 rounded-none border-0 focus-visible:z-10 focus-visible:-outline-offset-2 group-data-horizontal/toggle-group:not-first:border-l group-data-horizontal/toggle-group:not-first:border-l-control-edge group-data-vertical/toggle-group:not-first:border-t group-data-vertical/toggle-group:not-first:border-t-control-edge",
         className
       )}
       {...props}
     >
+      {context.led && (
+        <span
+          aria-hidden="true"
+          className="size-2 shrink-0 rounded-full bg-led-off group-data-[state=on]/toggle:bg-signal"
+        />
+      )}
       {children}
     </ToggleGroupPrimitive.Item>
   )

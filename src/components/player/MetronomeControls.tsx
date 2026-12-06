@@ -1,14 +1,15 @@
 "use client";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AlertTriangle, AudioLines, ChevronLeft, ChevronRight, Hand, Loader2, Metronome, RotateCcw, Scissors } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { changeMeter, displayBpm, fitTaps, gridFromTaps, MAX_METRONOME_BPM, METER_CHOICES, MIN_METRONOME_BPM, scaleTempo, shiftDownbeat, withBpm, type MeterUndo } from "@/lib/audio/metronome";
+import { Kbd } from "@/components/ui/kbd";
+import { beatsInRange, changeMeter, displayBpm, fitTaps, gridFromTaps, MAX_METRONOME_BPM, METER_CHOICES, MIN_METRONOME_BPM, scaleTempo, shiftDownbeat, withBpm, type MeterUndo } from "@/lib/audio/metronome";
 import { MANUAL_BEAT_GRID } from "@/lib/audio/tempo";
 import type { BeatGrid, TempoStatus } from "@/types/tempo";
 import type { Instrument } from "@/types/separation";
-import { sourceLabel, sourceNoun, type FollowChoice, type FollowSource } from "@/lib/audio/metronome-source";
+import { sourceNoun, type FollowChoice, type FollowSource } from "@/lib/audio/metronome-source";
 import { cn } from "@/lib/utils";
 
 /** "Metronome follows" selector: the full mix or one stem. */
@@ -50,8 +51,10 @@ export interface MetronomeControlsProps {
    * during playback set the beat phase as well as the BPM.
    */
   getSongTime?: () => number | null;
-  /** When given, shows the "Metronome follows" selector. */
+  /** When given, shows the "Clicks follow" selector. */
   follow?: FollowControls;
+  /** Song time being heard while playing (drives the beat lamps), else null. */
+  position?: number | null;
   className?: string;
 }
 
@@ -86,11 +89,67 @@ function sameGrid(a: BeatGrid, b: BeatGrid): boolean {
   );
 }
 
-const smallBtn =
-  "inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5";
+
+const keyBtn =
+  "inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-control-edge bg-secondary px-3 text-[13px] font-medium text-foreground shadow-key transition-colors duration-(--dur-press) hover:bg-accent active:not-disabled:translate-y-px active:not-disabled:shadow-none disabled:cursor-not-allowed disabled:bg-panel disabled:text-faint disabled:shadow-none [&_svg]:size-4 [&_svg]:stroke-[1.75]";
+
+/** Joined keys for segmented choices (meter, clicks follow): wrap in a control-edge box. */
+const segKey =
+  "relative inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 px-3 text-[13px] font-medium focus-visible:z-10 focus-visible:-outline-offset-2 text-muted-foreground transition-colors duration-(--dur-press) hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-faint disabled:hover:bg-transparent";
+
+function SegLed({ on }: { on: boolean }) {
+  return <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", on ? "bg-signal" : "bg-led-off")} />;
+}
+
+/** Index of the beat being played within its bar (0 = downbeat), or null when unknown. */
+export function beatInBar(grid: BeatGrid, t: number): number | null {
+  if (!(grid.bpm > 0) || !Number.isFinite(t) || t < 0) return null;
+  const span = (60 / grid.bpm) * Math.max(1, grid.beatsPerBar) * 2;
+  const beats = beatsInRange(grid, Math.max(0, t - span), t + 1e-6);
+  let i = beats.length - 1;
+  let n = 0;
+  while (i >= 0 && !beats[i].accent) {
+    i--;
+    n++;
+  }
+  if (i < 0) return null;
+  return n % Math.max(1, grid.beatsPerBar);
+}
 
 /**
- * "Metronome follows: Full mix / Drums / Bass / …". Separated stems switch the clicks to that
+ * Beat lamps: one 14px square per beat of the bar, the downbeat in orange. Lamps go on instantly
+ * and fade off over 90ms (0ms with reduced motion). The beat number is printed beside them so the
+ * count never depends on the lamps alone.
+ */
+function BeatLamps({ beatsPerBar, current }: { beatsPerBar: number; current: number | null }) {
+  return (
+    <div className="flex items-center gap-3" aria-hidden="true">
+      <div className="flex gap-1.5">
+        {Array.from({ length: beatsPerBar }, (_, i) => {
+          const lit = current === i;
+          return (
+            <span
+              key={i}
+              data-lit={lit ? "" : undefined}
+              className={cn(
+                "size-3.5 rounded-[2px] border",
+                lit
+                  ? i === 0
+                    ? "border-signal bg-signal duration-0"
+                    : "border-foreground bg-foreground duration-0"
+                  : "border-control-edge bg-led-off transition-colors duration-(--dur-lamp-off)",
+              )}
+            />
+          );
+        })}
+      </div>
+      <span className="readout w-8 text-[13px] text-muted-foreground">{current === null ? "–" : `${current + 1}/${beatsPerBar}`}</span>
+    </div>
+  );
+}
+
+/**
+ * "Clicks follow: Full mix / Drums / Bass / …". Separated stems switch the clicks to that
  * stem's beats (detected once, then cached); a stem that is not separated yet can be separated
  * just for the metronome, without removing it from what you hear.
  */
@@ -124,20 +183,20 @@ function FollowSelector({ follow }: { follow: FollowControls }) {
   };
 
   // A running separation/detection and the answer to the last click are shown together, so a
-  // chip clicked while something runs still gets its answer at once (not after the run ends).
+  // key pressed while something runs still gets its answer at once (not after the run ends).
   let progress: ReactNode = null;
   if (separating) {
     progress = (
-      <span className="inline-flex items-center gap-1.5">
-        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-        Separating the {sourceNoun(separating.instrument)} for the metronome… {Math.round(separating.fraction * 100)}%
-        <span className="hidden sm:inline"> (Cancel in the Song panel)</span>
+      <span className="inline-flex items-center gap-2">
+        <Loader2 className="size-4 shrink-0 animate-spin text-signal" strokeWidth={1.75} aria-hidden="true" />
+        Separating the {sourceNoun(separating.instrument)} for the click… <span className="readout">{Math.round(separating.fraction * 100)}%</span>
+        <span className="hidden sm:inline text-muted-foreground"> (cancel it under Parts)</span>
       </span>
     );
   } else if (pending) {
     progress = (
-      <span className="inline-flex items-center gap-1.5">
-        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+      <span className="inline-flex items-center gap-2">
+        <Loader2 className="size-4 shrink-0 animate-spin text-signal" strokeWidth={1.75} aria-hidden="true" />
         Finding the beat in the {sourceNoun(pending)}…
       </span>
     );
@@ -147,15 +206,14 @@ function FollowSelector({ follow }: { follow: FollowControls }) {
     const extra = follow.separateNote(offer);
     detail = (
       <span className="flex flex-wrap items-center gap-2">
-        <span>
-          The {sourceLabel(offer)} stem is not separated yet. Separate it so the clicks can follow it; nothing is removed from what you hear.
+        <span className="basis-full">
+          The {sourceNoun(offer)} isn&apos;t separated yet. Separate it and the click can follow it. Nothing is removed from what you hear.
         </span>
-        <button type="button" className={cn(smallBtn, "border-[#8b5cf6]/60 text-[#c4b5fd]")} disabled={!follow.canSeparate} onClick={() => { follow.onSeparate(offer); setOffer(null); }}>
-          <Scissors aria-hidden="true" />
+        <button type="button" className={cn(keyBtn, "border-signal")} disabled={!follow.canSeparate} onClick={() => { follow.onSeparate(offer); setOffer(null); }}>
           Separate {sourceNoun(offer)}
-          {extra && <span className="font-normal text-muted-foreground">· {extra}</span>}
+          {extra && <span className="readout font-normal text-muted-foreground">· {extra}</span>}
         </button>
-        <button type="button" className={smallBtn} onClick={() => setOffer(null)}>
+        <button type="button" className={keyBtn} onClick={() => setOffer(null)}>
           Not now
         </button>
         {!follow.canSeparate && <span className="text-muted-foreground">{follow.separateBlocked ?? "Wait for the current separation to finish."}</span>}
@@ -163,18 +221,12 @@ function FollowSelector({ follow }: { follow: FollowControls }) {
     );
   } else if (follow.separationFailed && !choices.find((c) => c.source === follow.separationFailed)?.available) {
     detail = (
-      <span className="inline-flex items-center gap-1.5 text-amber-300">
-        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-        Separating the {sourceNoun(follow.separationFailed)} failed, so the clicks still follow the {sourceNoun(source)}. See the Song panel for details.
+      <span className="text-destructive">
+        Separating the {sourceNoun(follow.separationFailed)} failed, so the click still follows the {sourceNoun(source)}. The error is under Parts.
       </span>
     );
   } else if (note) {
-    detail = (
-      <span className="inline-flex items-center gap-1.5 text-amber-300">
-        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-        {note}
-      </span>
-    );
+    detail = <span className="text-foreground">{note}</span>;
   }
   const status: ReactNode = progress || detail ? (
     <>
@@ -184,69 +236,42 @@ function FollowSelector({ follow }: { follow: FollowControls }) {
   ) : null;
 
   return (
-    <div className="mt-3 border-t border-border pt-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span id={labelId} className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <AudioLines className="size-3.5" aria-hidden="true" />
-          Clicks follow
-        </span>
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-labelledby={labelId} aria-describedby={status ? statusId : undefined}>
-          {choices.map((c) => {
-            const active = c.source === source;
-            const waiting = c.source === pending || (separating?.instrument === c.source);
-            const off = !c.available || c.state === "error";
-            return (
-              <button
-                key={c.source}
-                type="button"
-                aria-pressed={active}
-                aria-busy={waiting || undefined}
-                aria-label={
-                  c.state === "error"
-                    ? `${c.label} (no steady beat found)`
-                    : !c.available
-                      ? `${c.label} (not separated yet)`
-                      : c.label
-                }
-                title={c.state === "error" ? c.message : !c.available ? `Separate the ${c.label} stem to follow it` : undefined}
-                onClick={() => pick(c)}
-                className={cn(
-                  smallBtn,
-                  active && "border-[#8b5cf6] bg-[#8b5cf6]/15 text-[#c4b5fd] hover:bg-[#8b5cf6]/25",
-                  !active && off && "border-dashed text-muted-foreground",
-                  !active && c.state === "error" && "line-through decoration-muted-foreground/60",
-                )}
-              >
-                {waiting ? <Loader2 className="animate-spin" aria-hidden="true" /> : !c.available && c.state !== "error" ? <Scissors aria-hidden="true" /> : null}
-                {c.label}
-              </button>
-            );
-          })}
-        </div>
+    <div className="space-y-2">
+      <span id={labelId} className="engraved block text-muted-foreground">
+        Clicks follow
+      </span>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby={labelId} aria-describedby={status ? statusId : undefined}>
+        {choices.map((c) => {
+          const active = c.source === source;
+          const waiting = c.source === pending || separating?.instrument === c.source;
+          const off = !c.available || c.state === "error";
+          return (
+            <button
+              key={c.source}
+              type="button"
+              aria-pressed={active}
+              aria-busy={waiting || undefined}
+              aria-label={c.state === "error" ? `${c.label} (no steady beat found)` : !c.available ? `${c.label} (not separated yet)` : c.label}
+              title={c.state === "error" ? c.message : !c.available ? `Separate the ${c.label} stem to follow it` : undefined}
+              onClick={() => pick(c)}
+              className={cn(
+                segKey,
+                "rounded-md border border-control-edge",
+                active && "bg-secondary text-foreground",
+                !active && off && "border-dashed",
+                !active && c.state === "error" && "line-through decoration-muted-foreground/60",
+              )}
+            >
+              {waiting ? <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" /> : <SegLed on={active} />}
+              {c.label}
+            </button>
+          );
+        })}
       </div>
-      <div id={statusId} aria-live="polite" className="mt-2 text-xs text-foreground empty:hidden">
+      <div id={statusId} aria-live="polite" className="text-[13px] leading-[18px] text-foreground empty:hidden">
         {status}
       </div>
     </div>
-  );
-}
-
-function ConfidenceMeter({ confidence }: { confidence: number }) {
-  const level = confidenceLevel(confidence);
-  const bars = level === "High" ? 3 : level === "Medium" ? 2 : 1;
-  return (
-    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground" title={`Detection confidence ${Math.round(confidence * 100)}%`}>
-      <span aria-hidden="true" className="flex items-end gap-0.5">
-        {[1, 2, 3].map((n) => (
-          <span
-            key={n}
-            className={cn("w-1 rounded-sm", n <= bars ? (level === "Low" ? "bg-amber-400" : "bg-[#8b5cf6]") : "bg-muted")}
-            style={{ height: 4 + n * 3 }}
-          />
-        ))}
-      </span>
-      <span>{level} confidence</span>
-    </span>
   );
 }
 
@@ -254,7 +279,7 @@ function ConfidenceMeter({ confidence }: { confidence: number }) {
  * Tempo readout + editor and metronome switches. Purely presentational: every change goes out
  * through the callbacks; the caller owns the grid, the on/off state and the volume.
  */
-export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume, onGridChange, onReset, getSongTime, follow, className }: MetronomeControlsProps) {
+export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume, onGridChange, onReset, getSongTime, follow, position = null, className }: MetronomeControlsProps) {
   const ids = { bpm: useId(), sw: useId(), vol: useId(), err: useId() };
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -359,183 +384,213 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
     setInvalid(false);
   };
 
-  return (
-    <div className={cn("rounded-xl border border-border bg-panel p-3 sm:p-4", className)} aria-label="Tempo and metronome" role="group">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        {/* Tempo readout */}
-        <div className="flex min-w-0 items-center gap-2">
-          <Metronome aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <div aria-live="polite" className="min-w-0">
-            {analysing && (
-              <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                Detecting tempo…
-              </span>
-            )}
-            {status.state === "idle" && !grid && <span className="text-sm text-muted-foreground">Tempo not analysed yet</span>}
-            {status.state === "error" && !grid && (
-              <span id={ids.err} role="alert" className="inline-flex items-center gap-1.5 text-sm text-amber-300">
-                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                {status.message} Type a BPM or tap along to use the metronome.
-              </span>
-            )}
-            {!detected && grid && (
-              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Manual</span>
-                <span className="font-mono text-sm text-foreground tabular">{displayBpm(grid).toFixed(1)} BPM</span>
-                {status.state === "error" && <span className="text-[11px] text-muted-foreground">(no tempo detected)</span>}
-              </span>
-            )}
-            {detected && (
-              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                  Detected{follow && follow.source !== "mix" ? ` · ${sourceLabel(follow.source)}` : ""}
-                </span>
-                <span className="font-mono text-sm text-foreground tabular">{displayBpm(detected).toFixed(1)} BPM</span>
-                {detected.beats && (
-                  <span className="text-[11px] text-muted-foreground" title="The tempo drifts like a live band's: the clicks follow the beats (BPM shown is the median).">
-                    follows tempo drift
-                  </span>
-                )}
-                <ConfidenceMeter confidence={detected.confidence} />
-              </span>
-            )}
-          </div>
-        </div>
+  const bpb = grid?.beatsPerBar ?? 4;
+  const current = grid && position != null ? beatInBar(grid, position) : null;
+  const sourceNote = follow && follow.source !== "mix" ? `from the ${sourceNoun(follow.source)}` : null;
 
-        {/* Metronome switch + volume */}
-        <div className="ml-auto flex items-center gap-3">
-          <div className="flex min-h-11 items-center gap-2">
-            <Switch id={ids.sw} checked={on} disabled={!usable} onCheckedChange={(v) => onToggle(v)} aria-label="Metronome" aria-keyshortcuts="C" title="Metronome (C)" />
-            <Label htmlFor={ids.sw} className="cursor-pointer text-sm text-foreground">
-              Metronome <kbd className="ml-0.5 hidden rounded border border-border px-1 font-mono text-[10px] text-muted-foreground md:inline">C</kbd>
-            </Label>
-          </div>
-          <div className="flex w-28 items-center gap-2 sm:w-36">
-            <Slider
-              id={ids.vol}
-              aria-label="Metronome volume"
-              min={0}
-              max={1}
-              step={0.01}
-              value={[volume]}
-              disabled={!usable}
-              onValueChange={([v]) => onVolume(v)}
-              className="min-h-11"
-            />
-            <span className="w-9 shrink-0 text-right font-mono text-[11px] text-muted-foreground tabular" aria-hidden="true">
-              {Math.round(volume * 100)}%
+  return (
+    <div className={cn("space-y-5", className)} aria-label="Tempo and metronome" role="group">
+      {/* Readout: BPM well + beat lamps */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-stretch">
+        <div aria-live="polite" className="flex min-h-[104px] min-w-0 flex-1 flex-col justify-between gap-2 rounded-md bg-well px-4 py-3 shadow-well">
+          {analysing && (
+            <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-signal" strokeWidth={1.75} aria-hidden="true" />
+              Finding the tempo…
             </span>
-          </div>
+          )}
+          {status.state === "idle" && !grid && <span className="text-[13px] text-muted-foreground">Tempo not analysed yet</span>}
+          {status.state === "error" && !grid && (
+            <span id={ids.err} role="alert" className="text-[13px] text-destructive">
+              {status.message} Type a BPM or tap along to use the click.
+            </span>
+          )}
+          {grid && (
+            <>
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <span className="engraved text-muted-foreground">{detected ? (edited ? "Edited" : "Detected") : "Manual"}</span>
+                <span className="readout text-[40px] leading-[44px] text-foreground md:text-[48px] md:leading-[52px]">{displayBpm(grid).toFixed(1)}</span>
+                <span className="engraved text-muted-foreground">BPM</span>
+              </span>
+              <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] leading-4 text-muted-foreground">
+                {detected ? (
+                  <>
+                    <span title={`Detection confidence ${Math.round(detected.confidence * 100)}%`}>
+                      {confidenceLevel(detected.confidence)} confidence
+                    </span>
+                    {detected.beats && (
+                      <span title="The tempo moves like a live band's, so the click follows the beats. The BPM shown is the median.">follows tempo drift</span>
+                    )}
+                    {sourceNote && <span>{sourceNote}</span>}
+                    {edited && <span>detected {displayBpm(detected).toFixed(1)} BPM</span>}
+                  </>
+                ) : (
+                  status.state === "error" && <span>No tempo detected, so this one is yours.</span>
+                )}
+              </span>
+            </>
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-4 rounded-md border border-border px-4 py-3 sm:w-48 sm:flex-col sm:items-start sm:justify-center">
+          <span className="engraved text-muted-foreground">Beat</span>
+          <BeatLamps beatsPerBar={bpb} current={current} />
+        </div>
+      </div>
+
+      {/* Metronome switch + click volume */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="flex min-h-11 items-center gap-3">
+          <Switch id={ids.sw} checked={on} disabled={!usable} onCheckedChange={(v) => onToggle(v)} aria-label="Metronome" aria-keyshortcuts="C" title="Metronome (C)" />
+          <Label htmlFor={ids.sw} className="cursor-pointer text-[14px] text-foreground">
+            Metronome <Kbd className="ml-1 hidden md:inline-flex">C</Kbd>
+          </Label>
+        </div>
+        <div className="flex min-w-0 basis-full items-center gap-3 sm:basis-auto sm:flex-1 sm:max-w-72">
+          <span className="engraved shrink-0 text-muted-foreground" aria-hidden="true">
+            Click
+          </span>
+          <Slider
+            id={ids.vol}
+            aria-label="Metronome volume"
+            min={0}
+            max={1}
+            step={0.01}
+            value={[volume]}
+            disabled={!usable}
+            onValueChange={([v]) => onVolume(v)}
+            valueLabel={`${Math.round(volume * 100)}%`}
+          />
         </div>
       </div>
 
       {/* Tempo editor */}
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        <div className="flex items-center gap-1.5">
-          <Label htmlFor={ids.bpm} className="text-xs text-muted-foreground">
-            BPM
-          </Label>
-          <input
-            id={ids.bpm}
-            type="number"
-            inputMode="decimal"
-            min={MIN_METRONOME_BPM}
-            max={MAX_METRONOME_BPM}
-            step={0.1}
-            value={shownBpm}
-            disabled={!editable}
-            placeholder={grid ? undefined : "—"}
-            aria-invalid={invalid || undefined}
-            aria-describedby={invalid ? `${ids.bpm}-err` : undefined}
-            onFocus={(e) => setDraft(e.currentTarget.value)}
-            onChange={(e) => {
-              setDraft(e.currentTarget.value);
-              if (invalid) setInvalid(false);
-            }}
-            onBlur={(e) => {
-              const text = e.currentTarget.value;
-              // Leaving an empty field without a grid is not an error: nothing was entered.
-              if (!grid && text.trim() === "") {
-                setDraft(null);
-                setInvalid(false);
-                return;
-              }
-              commit(text);
-              if (parseBpm(text) === null) {
-                // Restore the last valid value but keep the error message visible.
-                setDraft(null);
-              }
-            }}
-            onKeyDown={onBpmKey}
-            className={cn(
-              "h-11 w-24 rounded-lg border bg-background px-2 text-center font-mono text-sm text-foreground tabular outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40",
-              invalid ? "border-destructive" : "border-border",
-            )}
-          />
-        </div>
-        <button type="button" className={smallBtn} disabled={!usable || (grid?.bpm ?? 0) / 2 < MIN_METRONOME_BPM} onClick={() => scale(0.5)} aria-label="Halve tempo">
-          ½×
-        </button>
-        <button type="button" className={smallBtn} disabled={!usable || (grid?.bpm ?? Infinity) * 2 > MAX_METRONOME_BPM} onClick={() => scale(2)} aria-label="Double tempo">
-          2×
-        </button>
-        <button type="button" className={cn(smallBtn, tapCount > 0 && "border-[#8b5cf6] text-[#c4b5fd]")} disabled={!editable} onClick={tap} aria-label="Tap tempo" title="Tap along with the beat (during playback, taps also set where the beats fall)">
-          <Hand aria-hidden="true" />
-          {tapCount === 0 ? "Tap" : tapCount < TAP_MIN ? `Tap ${tapCount}/${TAP_MIN}` : `Tap · ${tapCount}`}
-        </button>
-
-        <div className="flex items-center gap-1" role="group" aria-label="Shift downbeat">
-          <span className="hidden text-xs text-muted-foreground sm:inline">Downbeat</span>
-          <button type="button" className={smallBtn} disabled={!usable} onClick={() => grid && onGridChange(shiftDownbeat(grid, -1))} aria-label="Shift downbeat one beat earlier">
-            <ChevronLeft aria-hidden="true" />
-            <span className="sm:hidden">Beat</span>
+      <div className="grid gap-4 border-t border-border pt-4">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="space-y-1.5">
+            <Label htmlFor={ids.bpm} className="engraved block text-[11px] leading-[14px] text-muted-foreground">
+              BPM
+            </Label>
+            <input
+              id={ids.bpm}
+              type="number"
+              inputMode="decimal"
+              min={MIN_METRONOME_BPM}
+              max={MAX_METRONOME_BPM}
+              step={0.1}
+              value={shownBpm}
+              disabled={!editable}
+              placeholder={grid ? undefined : "000.0"}
+              aria-invalid={invalid || undefined}
+              aria-describedby={invalid ? `${ids.bpm}-err` : undefined}
+              onFocus={(e) => setDraft(e.currentTarget.value)}
+              onChange={(e) => {
+                setDraft(e.currentTarget.value);
+                if (invalid) setInvalid(false);
+              }}
+              onBlur={(e) => {
+                const text = e.currentTarget.value;
+                // Leaving an empty field without a grid is not an error: nothing was entered.
+                if (!grid && text.trim() === "") {
+                  setDraft(null);
+                  setInvalid(false);
+                  return;
+                }
+                commit(text);
+                if (parseBpm(text) === null) {
+                  // Restore the last valid value but keep the error message visible.
+                  setDraft(null);
+                }
+              }}
+              onKeyDown={onBpmKey}
+              className={cn(
+                "readout h-11 w-24 rounded-md border bg-well px-2 text-center text-[15px] text-foreground shadow-well placeholder:text-faint disabled:cursor-not-allowed disabled:text-faint",
+                invalid ? "border-destructive" : "border-control-edge",
+              )}
+            />
+          </div>
+          <button type="button" className={keyBtn} disabled={!usable || (grid?.bpm ?? 0) / 2 < MIN_METRONOME_BPM} onClick={() => scale(0.5)} aria-label="Halve tempo">
+            ½×
           </button>
-          <button type="button" className={smallBtn} disabled={!usable} onClick={() => grid && onGridChange(shiftDownbeat(grid, 1))} aria-label="Shift downbeat one beat later">
-            <span className="sm:hidden">Beat</span>
-            <ChevronRight aria-hidden="true" />
+          <button type="button" className={keyBtn} disabled={!usable || (grid?.bpm ?? Infinity) * 2 > MAX_METRONOME_BPM} onClick={() => scale(2)} aria-label="Double tempo">
+            2×
           </button>
-        </div>
-
-        <div className="flex items-center gap-1" role="group" aria-label="Beats per bar">
-          <span className="hidden text-xs text-muted-foreground sm:inline">Meter</span>
-          {METER_CHOICES.map((n) => (
-            <button
-              key={n}
-              type="button"
-              className={cn(smallBtn, grid?.beatsPerBar === n && "border-[#8b5cf6] bg-[#8b5cf6]/15 text-[#c4b5fd] hover:bg-[#8b5cf6]/25")}
-              disabled={!usable}
-              aria-pressed={grid?.beatsPerBar === n}
-              aria-label={`${n}/4 (${n} beats per bar)`}
-              onClick={() => setMeter(n)}
-            >
-              {n}/4
-            </button>
-          ))}
-        </div>
-
-        {edited && (
           <button
             type="button"
-            className={cn(smallBtn, "ml-auto")}
-            onClick={() => {
-              setDraft(null);
-              setInvalid(false);
-              onReset();
-            }}
+            className={cn(keyBtn, "cta-type h-14 min-w-24 text-[14px]", tapCount > 0 && "border-signal")}
+            disabled={!editable}
+            onClick={tap}
+            aria-label="Tap tempo"
+            title="Tap along with the beat. While the song plays, taps also set where the beats fall."
           >
-            <RotateCcw aria-hidden="true" />
-            Reset to detected
+            {tapCount === 0 ? "Tap" : tapCount < TAP_MIN ? <span className="readout">{tapCount}/{TAP_MIN}</span> : <span className="readout">Tap {tapCount}</span>}
           </button>
+          {edited && (
+            <button
+              type="button"
+              className={cn(keyBtn, "sm:ml-auto")}
+              onClick={() => {
+                setDraft(null);
+                setInvalid(false);
+                onReset();
+              }}
+            >
+              Reset to detected
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+          <div className="space-y-1.5">
+            <span className="engraved block text-muted-foreground" aria-hidden="true">
+              Downbeat
+            </span>
+            <div className="flex gap-1.5" role="group" aria-label="Shift downbeat">
+              <button type="button" className={keyBtn} disabled={!usable} onClick={() => grid && onGridChange(shiftDownbeat(grid, -1))} aria-label="Shift downbeat one beat earlier">
+                <ChevronLeft aria-hidden="true" />
+              </button>
+              <button type="button" className={keyBtn} disabled={!usable} onClick={() => grid && onGridChange(shiftDownbeat(grid, 1))} aria-label="Shift downbeat one beat later">
+                <ChevronRight aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="engraved block text-muted-foreground" aria-hidden="true">
+              Meter
+            </span>
+            <div className="flex overflow-hidden rounded-md border border-control-edge" role="group" aria-label="Beats per bar">
+              {METER_CHOICES.map((n) => {
+                const active = grid?.beatsPerBar === n;
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    className={cn(segKey, "readout not-first:border-l not-first:border-control-edge", active && "bg-secondary text-foreground")}
+                    disabled={!usable}
+                    aria-pressed={active}
+                    aria-label={`${n}/4 (${n} beats per bar)`}
+                    onClick={() => setMeter(n)}
+                  >
+                    <SegLed on={active} />
+                    {n}/4
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {invalid && (
+          <p id={`${ids.bpm}-err`} role="alert" className="text-[13px] text-destructive">
+            Enter a tempo between {MIN_METRONOME_BPM} and {MAX_METRONOME_BPM} BPM.
+          </p>
         )}
       </div>
 
-      {follow && <FollowSelector follow={follow} />}
-
-      {invalid && (
-        <p id={`${ids.bpm}-err`} role="alert" className="mt-2 text-xs text-destructive">
-          Enter a tempo between {MIN_METRONOME_BPM} and {MAX_METRONOME_BPM} BPM.
-        </p>
+      {follow && (
+        <div className="border-t border-border pt-4">
+          <FollowSelector follow={follow} />
+        </div>
       )}
     </div>
   );

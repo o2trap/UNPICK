@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
-import { CheckCircle2, Download, Loader2, AlertTriangle } from "lucide-react";
+import { Download, Loader2 } from "lucide-react";
+import { Led } from "@/components/ui/led";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import { Label } from "@/components/ui/label";
@@ -14,9 +15,10 @@ import type { ExportFormat, Mp3Bitrate } from "@/types/audio";
 import type { RenderTrack } from "@/lib/audio/audio-reconstruction";
 import type { ExportRequest } from "@/workers/export.worker";
 import { Switch } from "@/components/ui/switch";
+import { Progress } from "@/components/ui/progress";
 import { exportFileSuffix, trackNames } from "@/lib/instrument-labels";
 
-export function ExportPanel() {
+export function ExportPanel({ className }: { className?: string }) {
   const s = useStudio();
   const [chosenTrack, setTrack] = useState<RenderTrack>("result");
   const [withClick, setWithClick] = useState(false);
@@ -57,23 +59,23 @@ export function ExportPanel() {
   };
 
   return (
-    <Panel aria-labelledby="export-title">
-      <PanelHeader id="export-title" title="Export" icon={<Download />} />
-      <div className="flex flex-col gap-5 p-4 sm:p-5 lg:flex-row lg:items-end">
-        <div className="grid flex-1 gap-4 sm:grid-cols-3">
-          <div className="space-y-2">
-            <Label htmlFor="exp-source">Track</Label>
-            <Select value={track} onValueChange={(v) => setTrack(v as RenderTrack)}>
-              <SelectTrigger id="exp-source" className="min-h-10 w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {TRACKS.map((x) => <SelectItem key={x.id} value={x.id} disabled={x.id !== "original" && !hasResult}>{x.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="exp-format">Format</Label>
+    <Panel aria-labelledby="export-title" className={className}>
+      <PanelHeader id="export-title" index="05" title="Export" />
+      <div className="space-y-4 p-4 md:p-5">
+        <div className="space-y-1.5">
+          <Label htmlFor="exp-source" className="engraved text-[11px] leading-[14px] text-muted-foreground">Track</Label>
+          <Select value={track} onValueChange={(v) => setTrack(v as RenderTrack)}>
+            <SelectTrigger id="exp-source" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {TRACKS.map((x) => <SelectItem key={x.id} value={x.id} disabled={x.id !== "original" && !hasResult}>{x.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="exp-format" className="engraved text-[11px] leading-[14px] text-muted-foreground">Format</Label>
             <Select value={fmt} onValueChange={(v) => s.setPrefs({ exportFormat: v as ExportFormat })}>
-              <SelectTrigger id="exp-format" className="min-h-10 w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger id="exp-format" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="wav16">WAV · 16-bit</SelectItem>
                 <SelectItem value="wav24">WAV · 24-bit</SelectItem>
@@ -81,55 +83,59 @@ export function ExportPanel() {
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="exp-bitrate" className={fmt !== "mp3" ? "opacity-50" : undefined}>MP3 bitrate</Label>
+          <div className="space-y-1.5">
+            <Label htmlFor="exp-bitrate" className="engraved text-[11px] leading-[14px] text-muted-foreground">MP3 bitrate</Label>
             <Select value={String(s.prefs.mp3Bitrate)} onValueChange={(v) => s.setPrefs({ mp3Bitrate: Number(v) as Mp3Bitrate })} disabled={fmt !== "mp3"}>
-              <SelectTrigger id="exp-bitrate" className="min-h-10 w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger id="exp-bitrate" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {[128, 192, 256, 320].map((b) => <SelectItem key={b} value={String(b)}>{b} kbps</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-start justify-between gap-4 sm:col-span-3">
-            <div>
-              <Label htmlFor="exp-click" className={clickAvailable ? "text-sm text-foreground" : "text-sm text-foreground opacity-50"}>Include metronome</Label>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {s.grid
-                  ? s.metronomeVolume > 0
-                    ? `Mixes a click at ${displayBpm(s.grid).toFixed(1)} BPM${s.follow.source !== "mix" ? `, following the ${sourceNoun(s.follow.source)},` : s.grid.beats ? " (following the tempo drift)" : ""} into the file, at the metronome volume (${Math.round(s.metronomeVolume * 100)}%).`
-                    : "The metronome volume is 0% — raise it in the player to include clicks."
-                  : s.tempo.state === "analysing"
-                    ? "Available once tempo detection finishes."
-                    : "Needs a tempo — type or tap one in the player's metronome controls."}
-              </p>
-            </div>
-            <Switch id="exp-click" className="mt-0.5" checked={click} disabled={!clickAvailable} onCheckedChange={setWithClick} />
-          </div>
-          <p className="font-mono text-xs text-muted-foreground tabular sm:col-span-3">
-            {fileName} · ≈ {formatBytes(size)} · {(outRate / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} kHz
-            {fmt === "mp3" && outRate < info.sampleRate && " (MP3 maximum)"}
-            {fmt === "mp3" && outRate > info.sampleRate && " (resampled for MP3)"}
-            {fmt !== "mp3" && " (original rate)"}
-          </p>
         </div>
-        <div className="flex flex-col gap-2 lg:w-64">
-          <Button onClick={doExport} disabled={!!busy} className="h-11 gap-2 rounded-xl bg-blue text-sm font-semibold text-white hover:bg-blue/85">
-            {busy ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+        <div className="flex items-start justify-between gap-4 border-t border-border pt-4">
+          <div className="min-w-0">
+            <Label htmlFor="exp-click" className={clickAvailable ? "text-[13px] text-foreground" : "text-[13px] text-muted-foreground"}>Include metronome</Label>
+            <p className="mt-1 text-[12px] leading-4 text-muted-foreground">
+              {s.grid
+                ? s.metronomeVolume > 0
+                  ? `Adds a click at ${displayBpm(s.grid).toFixed(1)} BPM${s.follow.source !== "mix" ? `, following the ${sourceNoun(s.follow.source)},` : s.grid.beats ? ", following the tempo drift," : ""} at the click volume (${Math.round(s.metronomeVolume * 100)}%).`
+                  : "The click volume is at 0%. Turn it up under Tempo to include it."
+                : s.tempo.state === "analysing"
+                  ? "Available once the tempo is found."
+                  : "Needs a tempo first. Type or tap one under Tempo."}
+            </p>
+          </div>
+          <div className="flex min-h-11 items-center">
+            <Switch id="exp-click" checked={click} disabled={!clickAvailable} onCheckedChange={setWithClick} />
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <span className="engraved block text-muted-foreground" aria-hidden="true">File</span>
+          <div className="rounded-md bg-well px-3 py-2.5 shadow-well">
+            <p className="readout text-[13px] leading-5 break-all text-foreground">{fileName}</p>
+            <p className="readout text-[12px] leading-4 text-muted-foreground">
+              about {formatBytes(size)} · {(outRate / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} kHz
+              {fmt === "mp3" && outRate < info.sampleRate && " (MP3 maximum)"}
+              {fmt === "mp3" && outRate > info.sampleRate && " (resampled for MP3)"}
+              {fmt !== "mp3" && " (original rate)"}
+            </p>
+          </div>
+        </div>
+        <div className="space-y-2">
+          <Button variant="light" size="lg" onClick={doExport} disabled={!!busy} className="w-full font-semibold">
+            {busy ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Download className="size-4" aria-hidden="true" />}
             {busy ? `${busy.message}… ${Math.round(busy.fraction * 100)}%` : "Download"}
           </Button>
-          {busy && (
-            <div className="h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(busy.fraction * 100)}>
-              <div className="h-full bg-blue transition-[width] duration-200" style={{ width: `${busy.fraction * 100}%` }} />
-            </div>
-          )}
+          {busy && <Progress value={Math.round(busy.fraction * 100)} aria-label="Export progress" />}
         </div>
+        {result && (
+          <p role="status" className={`flex items-center gap-2 text-[13px] ${result.ok ? "text-ok" : "text-destructive"}`}>
+            <Led tone={result.ok ? "ok" : "destructive"} />
+            {result.message}
+          </p>
+        )}
       </div>
-      {result && (
-        <p role="status" className={`flex items-center gap-1.5 border-t border-border px-4 py-3 text-xs sm:px-5 ${result.ok ? "text-success" : "text-destructive"}`}>
-          {result.ok ? <CheckCircle2 className="size-3.5" aria-hidden="true" /> : <AlertTriangle className="size-3.5" aria-hidden="true" />}
-          {result.message}
-        </p>
-      )}
     </Panel>
   );
 }

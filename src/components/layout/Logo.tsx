@@ -1,34 +1,60 @@
 import { cn } from "@/lib/utils";
 
-/** Wordmark + mark: a waveform whose transient (the drum hit) is struck through. */
-export function LogoMark({ className }: { className?: string }) {
+/*
+ * unpick mark: four bars, the second one orange and pulled out to the right ("one thread
+ * pulled out"). Based on public/icons/icon.svg (scripts/generate-icons.mjs), drawn without
+ * the background plate and with token fills so no palette hex lives in TSX. In the header
+ * lockup the orange bar overhangs by 30% of a bar so it reads as a part pulled out of the
+ * stack, not as a menu glyph.
+ * `compact` is the three-bar favicon cut, legible at 16-20px.
+ */
+export function LogoMark({ className, compact = false }: { className?: string; compact?: boolean }) {
+  if (compact) {
+    return (
+      <svg viewBox="4 5 25 22" aria-hidden="true" className={cn("h-5 w-auto", className)}>
+        <rect x="6" y="7" width="17" height="4" rx="1" className="fill-foreground" />
+        <rect x="10" y="14" width="17" height="4" rx="1" className="fill-signal" />
+        <rect x="6" y="21" width="17" height="4" rx="1" className="fill-foreground" />
+      </svg>
+    );
+  }
   return (
-    <svg viewBox="0 0 32 32" aria-hidden="true" className={cn("size-7", className)}>
-      <defs>
-        {/* userSpaceOnUse: vertical lines have a zero-width bounding box */}
-        <linearGradient id="dl-g" gradientUnits="userSpaceOnUse" x1="6" y1="8" x2="26" y2="24">
-          <stop offset="0" stopColor="#a78bfa" />
-          <stop offset="1" stopColor="#60a5fa" />
-        </linearGradient>
-      </defs>
-      <rect x="1" y="1" width="30" height="30" rx="8" fill="#16161c" stroke="#2a2a34" />
-      <g stroke="url(#dl-g)" strokeWidth="2.2" strokeLinecap="round">
-        <line x1="8" y1="13" x2="8" y2="19" />
-        <line x1="12" y1="10" x2="12" y2="22" />
-        <line x1="20" y1="11" x2="20" y2="21" />
-        <line x1="24" y1="14" x2="24" y2="18" />
-      </g>
-      <line x1="16" y1="6" x2="16" y2="26" stroke="#3a3a46" strokeWidth="2.2" strokeLinecap="round" />
-      <line x1="10.5" y1="24.5" x2="21.5" y2="7.5" stroke="#f5f5f7" strokeWidth="1.6" strokeLinecap="round" />
+    <svg viewBox="136 156 312 220" aria-hidden="true" className={cn("h-5 w-auto", className)}>
+      <rect x="136" y="156" width="240" height="40" rx="6" className="fill-foreground" />
+      <rect x="208" y="216" width="240" height="40" rx="6" className="fill-signal" />
+      <rect x="136" y="276" width="240" height="40" rx="6" className="fill-foreground" />
+      <rect x="136" y="336" width="240" height="40" rx="6" className="fill-foreground" />
     </svg>
   );
 }
 
+/*
+ * Wordmark: live text, Archivo wdth 112 / 700, lowercase. The tittle of the i is a small
+ * orange rectangle (a dotless i plus a positioned span). The visual is aria-hidden and an
+ * sr-only "unpick" carries the name, so screen readers never spell out the dotless i.
+ */
+export function Wordmark({ className }: { className?: string }) {
+  return (
+    <span className={cn("wordmark-type inline-block text-[18px] leading-none text-foreground", className)}>
+      <span aria-hidden="true">
+        unp
+        <span className="relative inline-block">
+          {"ı"}
+          <span className="absolute top-[0.02em] left-[0.07em] h-[0.15em] w-[0.17em] bg-signal" />
+        </span>
+        ck
+      </span>
+      <span className="sr-only">unpick</span>
+    </span>
+  );
+}
+
+/** Lockup: mark 20px, 8px gap, wordmark 18px. */
 export function Logo({ className }: { className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-2.5", className)}>
+    <span className={cn("inline-flex items-center gap-2", className)}>
       <LogoMark />
-      <span className="font-semibold tracking-[0.22em] text-[15px] text-foreground">DRUMLESS</span>
+      <Wordmark />
     </span>
   );
 }

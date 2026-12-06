@@ -1,19 +1,15 @@
 "use client";
 import { useId } from "react";
-import type { LucideIcon } from "lucide-react";
-import { Check, CircleCheck, Drum, Guitar, HardDriveDownload, Layers, Mic, Piano, Waves } from "lucide-react";
 import { INSTRUMENTS, type Instrument } from "@/types/separation";
 import { INSTRUMENT_LABELS, coveredBy, formatDownloadSize, removesEverything, resolveSelection } from "@/lib/instrument-labels";
 import { downloadBytesFor, STEM_MODELS } from "@/lib/separation/model-config";
+import { Led } from "@/components/ui/led";
 import { cn } from "@/lib/utils";
 
-export const INSTRUMENT_ICONS: Record<Instrument, LucideIcon> = {
-  drums: Drum,
-  bass: Waves,
-  vocals: Mic,
-  guitar: Guitar,
-  piano: Piano,
-  other: Layers,
+/** Short caveat printed on the key; the full note stays available to screen readers. */
+const KEY_NOTES: Partial<Record<Instrument, string>> = {
+  guitar: "Expect some bleed",
+  piano: "Expect bleed and artefacts",
 };
 
 export interface InstrumentPickerProps {
@@ -26,24 +22,51 @@ export interface InstrumentPickerProps {
   sizes: Record<Instrument, number>;
   /** Stems already computed for the current file at the current quality. */
   processed?: Instrument[];
+  /** id of an existing visible heading that names the group. Without it the picker renders its own. */
+  labelledBy?: string;
+  /** Render the Select all / Clear keys above the group (off when the caller puts them in a module header). */
+  showActions?: boolean;
+}
+
+const textKey =
+  "inline-flex min-h-11 cursor-pointer items-center rounded-md px-2.5 text-[13px] font-medium text-muted-foreground transition-colors duration-(--dur-press) hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-faint disabled:hover:bg-transparent";
+
+/** "Select all · Clear" text keys for the parts module header. */
+export function InstrumentPickerActions({ selected, onChange, disabled = false }: Pick<InstrumentPickerProps, "selected" | "onChange" | "disabled">) {
+  const none = selected.length === 0;
+  const all = removesEverything(selected);
+  return (
+    <div className="flex items-center">
+      <button type="button" onClick={() => onChange([...INSTRUMENTS])} disabled={disabled || all} className={textKey}>
+        Select all
+      </button>
+      <button type="button" onClick={() => onChange([])} disabled={disabled || none} className={textKey}>
+        Clear
+      </button>
+    </div>
+  );
 }
 
 /**
- * Explicit choice of what to remove. Each card is a native button with role="checkbox", so
- * Tab moves between cards and Space/Enter toggles. Nothing is chosen here by default; the caller
- * owns the selection and should start it empty.
+ * Explicit choice of what to remove: six latching keys, each a native button with
+ * role="checkbox", so Tab moves between keys and Space/Enter toggles. Nothing is chosen by
+ * default; the caller owns the selection and should start it empty.
  *
- * Overlap: "Other" already contains guitar and piano, so while it is selected their cards show
+ * Armed state is carried by aria-checked, the lit LED and the orange top edge together (never
+ * colour alone).
+ *
+ * Overlap: "Other" already contains guitar and piano, so while it is selected their keys show
  * "Included in Other" (checked, but not separately toggleable) and the selection never holds
  * them alongside it (resolveSelection), so no part is removed twice.
  */
-export function InstrumentPicker({ selected, onChange, disabled = false, cached, sizes, processed = [] }: InstrumentPickerProps) {
-  const headingId = useId();
+export function InstrumentPicker({ selected, onChange, disabled = false, cached, sizes, processed = [], labelledBy, showActions = true }: InstrumentPickerProps) {
+  const ownHeadingId = useId();
+  const headingId = labelledBy ?? ownHeadingId;
+  const idBase = useId();
   const hintId = useId();
   const chosen = new Set(selected);
   const done = new Set(processed);
   const none = chosen.size === 0;
-  const all = removesEverything(selected);
 
   const toggle = (id: Instrument) => {
     if (coveredBy(id, selected)) return; // already removed as part of "other"
@@ -62,48 +85,41 @@ export function InstrumentPicker({ selected, onChange, disabled = false, cached,
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span id={headingId} className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-          Instruments to remove
-        </span>
-        <div className="ml-auto flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onChange([...INSTRUMENTS])}
-            disabled={disabled || all}
-            className="min-h-11 cursor-pointer rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Select all
-          </button>
-          <span aria-hidden="true" className="text-muted-foreground/40">·</span>
-          <button
-            type="button"
-            onClick={() => onChange([])}
-            disabled={disabled || none}
-            className="min-h-11 cursor-pointer rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Clear
-          </button>
+      {!labelledBy && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span id={ownHeadingId} className="engraved text-muted-foreground">
+            Parts to remove
+          </span>
+          {showActions && (
+            <div className="ml-auto">
+              <InstrumentPickerActions selected={selected} onChange={onChange} disabled={disabled} />
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
-      <div role="group" aria-labelledby={headingId} aria-describedby={hintId} className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-3">
+      <div role="group" aria-labelledby={headingId} aria-describedby={hintId} className="grid grid-cols-2 content-start gap-2 sm:grid-cols-3">
         {INSTRUMENTS.map((id) => {
-          const Icon = INSTRUMENT_ICONS[id];
           const info = INSTRUMENT_LABELS[id];
           const cover = coveredBy(id, selected);
           const included = !!cover;
           const on = chosen.has(id) || included;
           const ready = done.has(id);
           const isCached = cached[id] === true;
-          const badge = cover
-            ? `Included in ${INSTRUMENT_LABELS[cover].label}`
-            : ready
-              ? "Ready"
-              : isCached
-                ? "Cached"
-                : `${formatDownloadSize(sizes[id])} download`;
-          const BadgeIcon = included || ready ? CircleCheck : isCached ? Check : HardDriveDownload;
+          const badge = cover ? `In ${INSTRUMENT_LABELS[cover].label}` : ready ? "Ready" : isCached ? "Cached" : formatDownloadSize(sizes[id]);
+          const badgeLong = cover ? `Included in ${INSTRUMENT_LABELS[cover].label}` : ready ? "Already separated" : isCached ? "Model cached on this device" : `${formatDownloadSize(sizes[id])} download`;
+          const badgeEl = (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "readout ml-auto inline-flex h-5 shrink-0 items-center border px-1.5 text-[11px] leading-none",
+                ready || (isCached && !included) ? "border-ok/60 text-ok" : "border-control-edge text-muted-foreground",
+              )}
+            >
+              {badge}
+            </span>
+          );
+          const ids = { desc: `${idBase}-${id}-desc`, note: `${idBase}-${id}-note`, badge: `${idBase}-${id}-badge` };
           return (
             <button
               key={id}
@@ -111,80 +127,57 @@ export function InstrumentPicker({ selected, onChange, disabled = false, cached,
               role="checkbox"
               aria-checked={on}
               aria-label={cover ? `Remove ${info.noun} (included in ${INSTRUMENT_LABELS[cover].noun})` : `Remove ${info.noun}`}
-              aria-describedby={`${headingId}-${id}-desc${info.note ? ` ${headingId}-${id}-note` : ""} ${headingId}-${id}-badge`}
+              aria-describedby={`${ids.desc}${info.note ? ` ${ids.note}` : ""} ${ids.badge}`}
               aria-disabled={included || undefined}
               disabled={disabled}
               onClick={() => toggle(id)}
               className={cn(
-                "group relative flex min-h-28 cursor-pointer flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors sm:p-4",
-                "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-[#8b5cf6]/50",
-                "disabled:cursor-not-allowed disabled:opacity-50",
+                "relative flex min-h-16 cursor-pointer flex-col items-start gap-1.5 overflow-hidden rounded-md border p-3 text-left transition-colors duration-(--dur-press) ease-out",
+                "before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-transparent",
+                "active:not-disabled:translate-y-px disabled:cursor-not-allowed disabled:text-faint",
                 included
-                  ? "cursor-default border-dashed border-[#8b5cf6]/50 bg-[#8b5cf6]/5"
+                  ? "cursor-default border-dashed border-control-edge bg-panel"
                   : on
-                    ? "border-[#8b5cf6] bg-[#8b5cf6]/10 shadow-[0_0_0_1px_rgb(139_92_246/0.35)_inset]"
-                    : "border-border bg-background hover:border-muted-foreground/40 hover:bg-accent/40",
+                    ? "border-control-edge bg-secondary shadow-key before:bg-signal"
+                    : "border-control-edge bg-panel shadow-key hover:bg-accent",
               )}
             >
-              <span className="flex w-full items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "flex size-9 items-center justify-center rounded-lg border [&_svg]:size-[18px]",
-                    on ? "border-[#8b5cf6]/50 bg-[#8b5cf6]/20 text-[#c4b5fd]" : "border-border bg-panel text-muted-foreground",
-                  )}
-                >
-                  <Icon />
-                </span>
-                <span className={cn("text-sm font-semibold", on ? "text-foreground" : "text-foreground/90")}>{info.label}</span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "ml-auto flex size-5 items-center justify-center rounded-md border transition-colors [&_svg]:size-3.5",
-                    included
-                      ? "border-[#8b5cf6]/50 bg-[#8b5cf6]/30 text-white/80"
-                      : on
-                        ? "border-[#8b5cf6] bg-[#8b5cf6] text-white"
-                        : "border-muted-foreground/40 bg-transparent text-transparent",
-                  )}
-                >
-                  <Check strokeWidth={3} />
-                </span>
+              <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-1.5">
+                <Led tone={included ? "foreground" : "signal"} on={on} />
+                <span className={cn("engraved text-[12px] leading-4", on ? "text-foreground" : "text-muted-foreground")}>{info.label}</span>
+                {badgeEl}
               </span>
-              <span id={`${headingId}-${id}-desc`} className="text-xs leading-snug text-muted-foreground">{info.description}</span>
+              <span id={ids.desc} className="sr-only">
+                {info.description}
+              </span>
               {info.note && (
-                <span id={`${headingId}-${id}-note`} className="text-[11px] leading-snug text-amber-300/80">{info.note}</span>
+                <>
+                  <span aria-hidden="true" className="text-[12px] leading-4 text-muted-foreground">
+                    {KEY_NOTES[id]}
+                  </span>
+                  <span id={ids.note} className="sr-only">
+                    {info.note}
+                  </span>
+                </>
               )}
-              <span
-                id={`${headingId}-${id}-badge`}
-                className={cn(
-                  "mt-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium [&_svg]:size-3",
-                  included
-                    ? "border-[#8b5cf6]/30 bg-[#8b5cf6]/10 text-[#c4b5fd]"
-                    : ready
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                      : isCached
-                        ? "border-[#3b82f6]/30 bg-[#3b82f6]/10 text-[#93c5fd]"
-                        : "border-border bg-panel text-muted-foreground",
-                )}
-              >
-                <BadgeIcon aria-hidden="true" />
-                {badge}
+              <span id={ids.badge} className="sr-only">
+                {badgeLong}
               </span>
             </button>
           );
         })}
       </div>
 
-      <p id={hintId} aria-live="polite" className={cn("text-xs leading-relaxed", none ? "text-amber-300/90" : "text-muted-foreground")}>
+      {/* With nothing picked the single hint lives under the process key (ProcessingPanel). */}
+      <p id={hintId} aria-live="polite" className={cn("text-[13px] leading-[18px] text-muted-foreground", none && "sr-only")}>
         {none
-          ? "Choose at least one instrument to remove."
+          ? "Pick at least one part to take out."
           : `${
               downloadBytes > 0
-                ? `${formatDownloadSize(downloadBytes)} of models will be downloaded once and kept on this device. Each model is processed in turn.`
-                : "All selected models are on this device — no download needed."
-            }${wantsSixSource ? " Guitar and piano come from one model, so separating one also prepares the other." : ""}${
-              chosen.has("other") ? " Other already includes guitar and piano." : ""
+                ? `${formatDownloadSize(downloadBytes)} of models to download. You only download them once; they stay on this device. Each model runs in turn.`
+                : "Every model you picked is already on this device, so nothing downloads."
+            }${wantsSixSource ? " Guitar and piano share one model, so separating one also gets you the other." : ""}${
+              chosen.has("other") ? " Other already contains guitar and piano." : ""
             }`}
       </p>
     </div>

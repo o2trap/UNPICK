@@ -86,13 +86,13 @@ export async function loadManifest(model: ModelConfig, signal?: AbortSignal): Pr
   }
   if (res?.ok) {
     const manifest = (await res.json()) as unknown;
-    if (!isManifest(manifest)) throw new ModelLoadError("The model manifest is malformed. The deployment may be missing the model files — see public/models/README.md.");
+    if (!isManifest(manifest)) throw new ModelLoadError("The model manifest is malformed. The site may be missing its model files. See public/models/README.md.");
     await putCachedManifest(model, manifest);
     return manifest;
   }
   const cached = await getCachedManifest<ModelManifest>(model);
   if (isManifest(cached)) return cached;
-  if (res) throw new ModelLoadError(`Model manifest not found (HTTP ${res.status}). The deployment may be missing the model files — see public/models/README.md.`);
+  if (res) throw new ModelLoadError(`Model manifest not found (HTTP ${res.status}). The site may be missing its model files. See public/models/README.md.`);
   throw new ModelLoadError("Could not reach the model files. Check your connection and try again.", networkError);
 }
 
@@ -124,13 +124,13 @@ export async function loadModelBytes(
     }
     if (!verified) {
       if (buf.byteLength !== part.bytes || (await sha256Hex(buf)) !== part.sha256) {
-        throw new ModelLoadError("The downloaded model file is corrupted (checksum mismatch). Please try again.");
+        throw new ModelLoadError("The downloaded model file is corrupted (checksum mismatch). Try again.");
       }
       await putCached(url, buf);
     }
     result.set(new Uint8Array(buf), offset);
     offset += buf.byteLength;
   }
-  if (offset !== manifest.totalBytes) throw new ModelLoadError("The model download was incomplete. Please try again.");
+  if (offset !== manifest.totalBytes) throw new ModelLoadError("The model download didn't finish. Try again.");
   return result;
 }

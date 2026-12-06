@@ -1,17 +1,20 @@
 import Link from "next/link";
-import { LogoMark } from "./Logo";
+import { Wordmark } from "./Logo";
 
 export function Footer() {
   return (
     <footer className="mt-16 border-t border-border">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <div className="flex items-center gap-2">
-          <LogoMark className="size-5" />
-          <span>Your music never leaves your device.</span>
-        </div>
-        <p className="max-w-xl text-xs leading-relaxed">
-          Separation models: HTDemucs v4 fine-tuned drums, bass, vocals and other, plus the 6-source guitar + piano model (Meta AI, MIT licence), running in your browser with ONNX Runtime Web.{" "}
-          <Link href="/how-it-works#credits" className="underline underline-offset-4 hover:text-foreground">Credits &amp; licences</Link>
+      <div className="page-container flex flex-col gap-3 py-6 text-[13px] leading-[18px] text-muted-foreground md:flex-row md:items-center md:gap-6">
+        <Wordmark className="text-[16px]" />
+        <p>Your music never leaves your device.</p>
+        <p className="md:ml-auto">
+          Separation by HTDemucs, MIT licence.{" "}
+          <Link
+            href="/how-it-works#credits"
+            className="inline-flex min-h-11 items-center underline decoration-control-edge underline-offset-4 hover:text-foreground hover:decoration-foreground"
+          >
+            Credits and licences
+          </Link>
         </p>
       </div>
     </footer>

@@ -17,6 +17,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   mp3Bitrate: 320,
 };
 
+// Legacy key from the app's old name (DRUMLESS), kept so existing users keep their prefs.
 const KEY = "drumless:prefs:v1";
 
 export function loadPreferences(): Preferences {

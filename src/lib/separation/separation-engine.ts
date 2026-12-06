@@ -93,7 +93,7 @@ export class SeparationEngine {
       const onError = (ev: ErrorEvent) => {
         done();
         this.dispose();
-        reject(fail(new SeparationError("unknown", "The processing engine stopped unexpectedly. This often means the browser ran out of memory — try a shorter song or close other tabs.", ev.message)));
+        reject(fail(new SeparationError("unknown", "The processing engine stopped unexpectedly. That usually means the browser ran out of memory. Try a shorter song, or close other tabs.", ev.message)));
       };
       worker.addEventListener("message", onMessage);
       worker.addEventListener("error", onError);

@@ -52,7 +52,7 @@ export function useExport() {
         finish({ ok: true, message: `Saved ${fileName} (${formatBytes(m.bytes.byteLength)})${m.peakLimited ? " · level reduced to avoid clipping" : ""}` });
       } else finish({ ok: false, message: m.message });
     };
-    w.onerror = () => finish({ ok: false, message: "Export failed — the browser may have run out of memory. Try MP3 or close other tabs." });
+    w.onerror = () => finish({ ok: false, message: "Export failed. The browser may have run out of memory. Try MP3, or close other tabs." });
     w.postMessage(slimRequest(req)); // structured clone: the studio keeps its own copies
   }, []);
 

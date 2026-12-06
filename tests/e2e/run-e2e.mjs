@@ -182,7 +182,7 @@ try {
     const label = `${c.file}${remove === "drums" ? "" : ` (${remove} only)`}`;
     await page.locator('input[type=file]').first().setInputFiles(fx(c.file));
     // Nothing is preselected: the process button stays disabled until an instrument is chosen.
-    const selectBtn = page.getByRole("button", { name: /SELECT INSTRUMENTS/ });
+    const selectBtn = page.getByRole("button", { name: /PICK A PART/ });
     await selectBtn.waitFor({ timeout: 30000 });
     check(`${label}: process button disabled until an instrument is selected`, await selectBtn.isDisabled());
     const cards = page.getByRole("checkbox", { name: /^Remove / });
