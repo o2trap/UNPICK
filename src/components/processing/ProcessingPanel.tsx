@@ -5,7 +5,7 @@ import { Panel, PanelHeader } from "@/components/ui/panel";
 import { stemInstruments, useStudio } from "@/components/studio/StudioProvider";
 import { InstrumentPicker } from "./InstrumentPicker";
 import { INSTRUMENTS, type Instrument } from "@/types/separation";
-import { STEM_MODELS } from "@/lib/separation/model-config";
+import { downloadBytesFor, planModelRuns, producedStems, STEM_MODELS } from "@/lib/separation/model-config";
 import { formatDownloadSize, removeButtonLabel, trackNames } from "@/lib/instrument-labels";
 import { FileInformation } from "@/components/upload/FileInformation";
 import { AudioUploader } from "@/components/upload/AudioUploader";
@@ -29,8 +29,16 @@ export function ProcessingPanel() {
   const processed = stem && stem.quality === s.prefs.quality ? stemInstruments(stem.stems) : [];
   const missing = selected.filter((i) => !processed.includes(i));
   const upToDate = !!stem && missing.length === 0 && sameSet(selected, applied);
-  const downloadBytes = missing.filter((i) => !s.cachedModels?.[i]).reduce((sum, i) => sum + MODEL_SIZES[i], 0);
-  const warning = missing.length > 0 ? resourceWarning(audio.info.durationSec, audio.info.sampleRate, s.caps, missing.length, audio.info.channelCount) : null;
+  // Each model counted once: guitar and piano share one download and one run.
+  const runs = planModelRuns(missing);
+  const downloadBytes = downloadBytesFor(missing, (m) => !!s.cachedModels?.[m.stems[0]]);
+  const work = {
+    instruments: missing.length,
+    models: runs.length,
+    stems: producedStems(missing).length,
+    outputsPerRun: Math.max(1, ...runs.map((r) => r.stems.length)),
+  };
+  const warning = missing.length > 0 ? resourceWarning(audio.info.durationSec, audio.info.sampleRate, s.caps, work, audio.info.channelCount) : null;
   const blocked = warning?.level === "block";
   const names = trackNames(applied);
   // Status readout while running, after an error or a cancel, and right after a run that produced
@@ -116,7 +124,7 @@ export function ProcessingPanel() {
                     ? `The player already has ${names.processed.toLowerCase()} — change the selection or quality to process again.`
                     : missing.length === 0
                       ? "All selected instruments are already separated — applies instantly."
-                      : `Runs the HTDemucs AI model${missing.length > 1 ? `s (${missing.length}, one after another)` : ""} on this device.${
+                      : `Runs the HTDemucs AI model${runs.length > 1 ? `s (${runs.length}, one after another)` : ""} on this device.${
                           downloadBytes > 0 ? ` Downloads ${formatDownloadSize(downloadBytes)} once; cached afterwards.` : " Models are already on this device."
                         }`}
               </p>

@@ -1,5 +1,6 @@
-"""Export one Demucs v4 (HTDemucs) fine-tuned specialist (drums, bass, vocals or other) to ONNX
-for browser inference.
+"""Export a Demucs v4 (HTDemucs) network to ONNX for browser inference: one of the four
+fine-tuned specialists (drums, bass, vocals or other, from Meta's htdemucs_ft bundle), or the
+six-source htdemucs_6s network restricted to its guitar and piano outputs.
 
 The STFT / iSTFT are deliberately kept OUTSIDE the ONNX graph: ONNX Runtime Web's
 WebGPU backend does not implement the DFT/STFT ops and ONNX has no iSTFT op, so the
@@ -10,13 +11,17 @@ Graph inputs
   mix  float32 [1, 2, 343980]        time-domain stereo segment (already normalised)
   mag  float32 [1, 4, 2048, 336]     complex-as-channels spectrogram of `mix`
                                      (channel order: L.re, L.im, R.re, R.im)
-Graph outputs (<src> is the instrument, e.g. drums)
+Graph outputs (<src> is the instrument, e.g. drums; one pair per exported source, in the order
+given on the command line)
   <src>_spec  float32 [1, 4, 2048, 336]  stem estimate, freq branch, complex-as-channels
   <src>_wave  float32 [1, 2, 343980]     stem estimate, time branch
 
 Final stem = <src>_wave + iSTFT(<src>_spec).
 
-Usage: python export_onnx.py <checkpoint.th> <out.onnx> [drums|bass|vocals|other]
+Usage: python export_onnx.py <checkpoint.th> <out.onnx> [drums|bass|vocals|other|guitar,piano]
+  The source argument is a comma-separated list of sources the checkpoint has. htdemucs_ft
+  specialists export one source; htdemucs_6s (5c90dfd2-34c22ccb.th) exports guitar,piano by
+  default — its other four outputs are skipped because the htdemucs_ft specialists are better.
 """
 import hashlib
 import sys
@@ -30,12 +35,15 @@ FREQS = 2048
 FRAMES = 336      # ceil(SEGMENT / 1024)
 
 
-# The four htdemucs_ft specialists: checkpoint SHA-256 prefix per instrument.
+# Known checkpoints: SHA-256 prefix -> (bundle, sources it may be exported for).
+# The four htdemucs_ft specialists each export their own instrument; htdemucs_6s is a single
+# six-source network (drums, bass, other, vocals, guitar, piano) exported for guitar + piano.
 CHECKPOINTS = {
-    "drums": "ba3fe64a",   # f7e0c4bc-ba3fe64a.th
-    "bass": "e57c48e6",    # d12395a8-e57c48e6.th
-    "other": "ef3bcb9c",   # 92cfc3b6-ef3bcb9c.th
-    "vocals": "f3cf25b2",  # 04573f0d-f3cf25b2.th
+    "ba3fe64a": ("htdemucs_ft", {"drums"}),            # f7e0c4bc-ba3fe64a.th
+    "e57c48e6": ("htdemucs_ft", {"bass"}),             # d12395a8-e57c48e6.th
+    "ef3bcb9c": ("htdemucs_ft", {"other"}),            # 92cfc3b6-ef3bcb9c.th
+    "f3cf25b2": ("htdemucs_ft", {"vocals"}),           # 04573f0d-f3cf25b2.th
+    "34c22ccb": ("htdemucs_6s", {"guitar", "piano"}),  # 5c90dfd2-34c22ccb.th
 }
 
 
@@ -126,10 +134,12 @@ def chunk_decoder_convs(model: nn.Module) -> int:
 
 
 class StemCore(nn.Module):
-    def __init__(self, m, source):
+    """Returns (spec, wave) for each requested source, flattened: s0_spec, s0_wave, s1_spec, ..."""
+
+    def __init__(self, m, sources):
         super().__init__()
         self.m = m
-        self.src = m.sources.index(source)
+        self.srcs = [m.sources.index(s) for s in sources]
 
     def forward(self, mix, mag):
         m = self.m
@@ -196,27 +206,34 @@ class StemCore(nn.Module):
         x = x * std[:, None] + mean[:, None]
         xt = xt.view(B, S, -1, SEGMENT)
         xt = xt * stdt[:, None] + meant[:, None]
-        return x[:, self.src], xt[:, self.src]
+        out = []
+        for i in self.srcs:
+            out += [x[:, i], xt[:, i]]
+        return tuple(out)
 
 
 def main():
     ckpt, out = sys.argv[1], sys.argv[2]
-    source = sys.argv[3] if len(sys.argv) > 3 else "drums"
     digest = hashlib.sha256(open(ckpt, "rb").read()).hexdigest()
-    assert digest.startswith(CHECKPOINTS[source]), f"checkpoint {digest[:8]} is not the htdemucs_ft {source} model"
+    assert digest[:8] in CHECKPOINTS, f"unknown checkpoint {digest[:8]}"
+    bundle, allowed = CHECKPOINTS[digest[:8]]
+    default = "guitar,piano" if bundle == "htdemucs_6s" else next(iter(allowed))
+    sources = (sys.argv[3] if len(sys.argv) > 3 else default).split(",")
+    assert set(sources) <= allowed, f"checkpoint {digest[:8]} ({bundle}) exports {sorted(allowed)}, not {sources}"
     # The fused "fast path" MHA kernel has no ONNX symbolic; use the decomposed path.
     torch.backends.mha.set_fastpath_enabled(False)
     model = load_model(ckpt)
     model.eval()
-    assert model.cac and model.nfft == 4096 and model.samplerate == 44100
+    assert model.cac and model.nfft == 4096 and model.samplerate == 44100 and model.audio_channels == 2
+    assert int(model.segment * model.samplerate) == SEGMENT, model.segment
     mix = torch.randn(1, 2, SEGMENT)
     mag = torch.randn(1, 4, FREQS, FRAMES)
     with torch.no_grad():
-        ref = StemCore(model, source).eval()(mix, mag)
+        ref = StemCore(model, sources).eval()(mix, mag)
     swapped = headwise_attention(model)
     chunked = chunk_decoder_convs(model)
     print(f"frequency-chunked decoder convolutions: {chunked}")
-    core = StemCore(model, source).eval()
+    core = StemCore(model, sources).eval()
     with torch.no_grad():
         got = core(mix, mag)
     err = max((a - b).abs().max().item() for a, b in zip(ref, got))
@@ -226,12 +243,12 @@ def main():
         torch.onnx.export(
             core, (mix, mag), out,
             input_names=["mix", "mag"],
-            output_names=[f"{source}_spec", f"{source}_wave"],
+            output_names=[f"{s}_{kind}" for s in sources for kind in ("spec", "wave")],
             opset_version=17,
             do_constant_folding=True,
             dynamo=False,
         )
-    print("exported", source, out)
+    print("exported", bundle, ",".join(sources), out)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import type { Backend, Instrument, StemSet } from "@/types/separation";
 import type { BeatGrid, TempoStatus } from "@/types/tempo";
 import { analyzeTempo } from "@/lib/audio/tempo-analyzer";
 import { cachedModelSummary } from "@/lib/storage/model-cache";
-import { sortInstruments } from "@/lib/instrument-labels";
+import { resolveSelection, sortInstruments } from "@/lib/instrument-labels";
 import { useAudioUpload } from "@/hooks/useAudioUpload";
 import { useAudioProcessing, type RunOutcome } from "@/hooks/useAudioProcessing";
 import { useAudioPlayer } from "@/hooks/useAudioPlayer";
@@ -178,7 +178,8 @@ function useStudioState() {
 
   const setSelected = useCallback(
     (next: Instrument[]) => {
-      setSelectedState(sortInstruments(next));
+      // Overlap rule: with "other" selected, guitar/piano (already inside it) are dropped.
+      setSelectedState(resolveSelection(next));
       // A finished run's status/error describes the old selection; show the hint for the new one.
       processing.clearStatus();
     },
@@ -191,7 +192,8 @@ function useStudioState() {
    */
   const process = useCallback(async () => {
     if (!audio) return;
-    const want = sortInstruments(selected);
+    // Never subtract a part twice: "other" already contains guitar and piano.
+    const want = resolveSelection(selected);
     if (want.length === 0) return;
     const quality = prefs.quality;
     const reusable = stem && stem.quality === quality ? stem : null;

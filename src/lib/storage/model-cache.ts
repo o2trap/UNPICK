@@ -8,7 +8,7 @@
  */
 import type { Instrument } from "@/types/separation";
 import { INSTRUMENTS } from "@/types/separation";
-import { modelBaseUrl, STEM_MODELS } from "@/lib/separation/model-config";
+import { modelBaseUrl, SEPARATION_MODELS, STEM_MODELS } from "@/lib/separation/model-config";
 
 const CACHE_NAME = "drumless-models-v1";
 
@@ -139,10 +139,13 @@ export async function isModelCached(model: { path: string }): Promise<boolean> {
   }
 }
 
-/** Per-instrument cache status for every stem model. */
+/**
+ * Per-instrument cache status. Each model is checked once; instruments that share a model
+ * (guitar and piano) share its status.
+ */
 export async function cachedModelSummary(): Promise<Record<Instrument, boolean>> {
-  const entries = await Promise.all(INSTRUMENTS.map(async (inst) => [inst, await isModelCached(STEM_MODELS[inst])] as const));
-  return Object.fromEntries(entries) as Record<Instrument, boolean>;
+  const byModel = new Map(await Promise.all(SEPARATION_MODELS.map(async (m) => [m.id, await isModelCached(m)] as const)));
+  return Object.fromEntries(INSTRUMENTS.map((inst) => [inst, byModel.get(STEM_MODELS[inst].id) === true])) as Record<Instrument, boolean>;
 }
 
 /** Total bytes stored in the model cache (all models, parts and manifests). */

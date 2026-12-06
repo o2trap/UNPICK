@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExportRequest, ExportResponse } from "@/workers/export.worker";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
 import type { StemSet } from "@/types/separation";
+import { resolveSelection } from "@/lib/instrument-labels";
 
 export interface ExportStatus {
   busy: { fraction: number; message: string } | null;
@@ -58,9 +59,12 @@ export function useExport() {
   return { status, start, abort };
 }
 
-/** Only clone the stems the render will read (saves a full-length copy per unused instrument). */
+/**
+ * Only clone the stems the render will read (saves a full-length copy per unused instrument).
+ * Uses the same overlap rule as render(): with "other" removed, guitar/piano are not read.
+ */
 function slimRequest(req: ExportRequest): ExportRequest {
   const stems: StemSet = {};
-  if (req.track !== "original") for (const id of req.removed) if (req.stems[id]) stems[id] = req.stems[id];
+  if (req.track !== "original") for (const id of resolveSelection(req.removed)) if (req.stems[id]) stems[id] = req.stems[id];
   return { ...req, stems, metronome: req.metronome ?? null };
 }

@@ -47,7 +47,18 @@ describe("model cache", () => {
     await putCached(partUrl(m, manifest.parts[1]), new ArrayBuffer(2));
     expect(await isModelCached(m)).toBe(true);
     const summary = await cachedModelSummary();
-    expect(summary).toEqual({ drums: false, bass: true, vocals: false, other: false });
+    expect(summary).toEqual({ drums: false, bass: true, vocals: false, guitar: false, piano: false, other: false });
+  });
+
+  it("reports guitar and piano together: they share one model", async () => {
+    const m = STEM_MODELS.guitar;
+    expect(STEM_MODELS.piano).toBe(m);
+    await putCachedManifest(m, manifest);
+    for (const p of manifest.parts) await putCached(partUrl(m, p), new ArrayBuffer(p.bytes));
+    const summary = await cachedModelSummary();
+    expect(summary.guitar).toBe(true);
+    expect(summary.piano).toBe(true);
+    expect(summary.other).toBe(false);
   });
 
   it("rejects a part with the wrong size", async () => {

@@ -1,0 +1,18 @@
+{
+  "id": "htdemucs-6s-v2",
+  "file": "htdemucs_6s_lowmem.onnx",
+  "totalBytes": 60150820,
+  "sha256": "3f05049ef6db038fdb2517dafc8bcc88182d4a7d8555f9389e9ed5da08b2928e",
+  "parts": [
+    {
+      "file": "part-00.bin",
+      "bytes": 47185920,
+      "sha256": "41cf4b79d6841c8caace44bddd2eab936e1ea7d38ccce735f72495f5e23b3f02"
+    },
+    {
+      "file": "part-01.bin",
+      "bytes": 12964900,
+      "sha256": "2a41daa7a66c30e3271acb7d33b76376bee2e0fa486d82a420e38b31574fbaf8"
+    }
+  ]
+}
