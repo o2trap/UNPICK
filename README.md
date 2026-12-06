@@ -6,7 +6,7 @@
 
 - **Real AI separation:** Meta's four **HTDemucs v4** fine-tuned models (*drums*, *bass*, *vocals*, *other*; all MIT), converted to ONNX and run with **ONNX Runtime Web**. It uses **WebGPU** where available and **multi-threaded WebAssembly** otherwise.
 - **Instrument picker:** nothing is preselected; you choose one or more instruments before processing. Each model (~90 MB) is downloaded only the first time it is selected, then cached. Stems already separated for the current song are reused, so changing the selection re-applies instantly when no new model needs to run.
-- **BPM detection + metronome:** tempo and beat phase are detected from the decoded audio in a worker. Listen with or without the click (`C`), edit the BPM (type, ½×/2×, tap tempo), nudge the downbeat, and export with or without the metronome.
+- **BPM detection + metronome:** tempo, beat phase, meter (3/4 or 4/4) and downbeat are detected from the decoded audio in a worker. On 500 held-out real song clips with human beat annotations it gets the BPM right 76% of the time (94% allowing double/half tempo) and lines up with the beats 83% of the time (see [scripts/tempo](scripts/tempo/README.md)). Listen with or without the click (`C`), edit the BPM (type, ½×/2×, tap tempo), switch 3/4 / 4/4, nudge the downbeat, and export with or without the metronome.
 - **100% client-side:** no upload endpoints, no server functions, no audio APIs, no analytics. Vercel only serves static files.
 - **MP3 / WAV / FLAC in; WAV (16/24-bit, original rate) or MP3 (128–320 kbps) out.**
 - **Studio playback:** sample-synced Original / result / removed-parts monitoring (named after what you removed, e.g. *Drumless* / *Drums only*), A/B, loop regions, live removal-amount slider, keyboard shortcuts.
@@ -48,7 +48,7 @@ File (local) ──► decode (Web Audio, at the file's own rate) ──► [mai
                                                                     │ transfer
 result = original − reduction × Σ removed stems  (live in Web Audio, and in export.worker.ts)
 
-decoded PCM ──► analysis.worker.ts: onset envelope → autocorrelation → BPM + beat phase + downbeat
+decoded PCM ──► analysis.worker.ts: onset envelopes → tempogram → octave choice → beat tracking → meter + downbeat
             ──► metronome clicks scheduled in Web Audio (live) / mixed into the export (optional)
 ```
 
@@ -133,7 +133,7 @@ A single 7.8 s inference window takes ~9.5 s on that 4-core CPU. On a typical mo
 
 - Separation isn't perfect: faint cymbal wash, reverb tails or artefacts on percussive instruments can remain, especially in dense or lo-fi mixes. "Other" (guitars, keys, synths) is the hardest stem.
 - Each instrument's first run downloads about 90 MB (cached afterwards; per-model status and clearing in Settings). On iPhone, add DRUMLESS to the Home Screen (Share → Add to Home Screen) so the models stay saved with the app; the installed app has its own storage, so it downloads each model once more on first use there. See [docs/PWA.md](docs/PWA.md).
-- Tempo detection assumes a constant tempo. Slow songs (below ~80 BPM) with busy hi-hats are sometimes detected at double tempo, and four-on-the-floor tracks without chord changes can get the downbeat wrong by a beat; use ½×/2×, tap tempo and the downbeat buttons to correct it.
+- Tempo detection fits one constant tempo (the beat tracker follows small drift, but songs that change tempo get an average). About 1 song in 5 gets the "other" tempo octave (e.g. 85 instead of 170 BPM); classical and swing jazz are the hardest, and the downbeat can be off by a beat when there are no chord changes to go on. Use ½×/2×, tap tempo, 3/4 / 4/4 and the downbeat buttons to correct it.
 - Surround files are downmixed to stereo on import.
 - DRM-protected files and AAC/M4A/OGG aren't supported.
 

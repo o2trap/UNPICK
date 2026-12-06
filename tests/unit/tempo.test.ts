@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { detectTempo, detectTempoMono, downmixForTempo } from "@/lib/audio/tempo";
-import { beatsInRange, fitTaps, gridFromTaps, makeClick, mixClicks, shiftDownbeat, withBpm } from "@/lib/audio/metronome";
+import { beatsInRange, fitTaps, gridFromTaps, makeClick, mixClicks, shiftDownbeat, withBeatsPerBar, withBpm } from "@/lib/audio/metronome";
 import type { BeatGrid } from "@/types/tempo";
 
 /** Deterministic PRNG so the synthetic signals are reproducible. */
@@ -250,6 +250,85 @@ describe("detectTempo", () => {
     }
   });
 
+  describe("meter, downbeat and harder octave cases", () => {
+    /** 3/4: kick on 1, snare on 2 and 3, hats on every 8th, a new bass note each bar. */
+    function waltz(bpm: number, seconds: number, seed: number, sr = 44100): Float32Array[] {
+      const r = rng(seed);
+      const m = new Float32Array(Math.round(seconds * sr));
+      const beat = 60 / bpm, notes = [55, 73.4, 65.4, 49];
+      for (let i = 0; i < m.length; i++) m[i] = 0.002 * (r() * 2 - 1) + 0.15 * Math.sin(2 * Math.PI * notes[Math.floor((i / sr - GROOVE_START) / (3 * beat) + 1e-9) & 3] * (i / sr));
+      for (let k = 0; ; k++) {
+        const t = GROOVE_START + (k * beat) / 2;
+        if (t >= seconds) break;
+        const at = Math.round(t * sr), slot = k % 6;
+        if (slot === 0) addKick(m, sr, at, 0.8);
+        if (slot === 2 || slot === 4) addSnare(m, sr, at, 0.45, r);
+        addHat(m, sr, at, slot % 2 ? 0.2 : 0.3, r);
+      }
+      return [m, m.slice()];
+    }
+    const barError = (g: BeatGrid, down: number) => {
+      const bar = (60 / g.bpm) * g.beatsPerBar;
+      const d = ((((g.firstBeat - down) % bar) + bar) % bar);
+      return Math.min(d, bar - d);
+    };
+
+    for (const bpm of [96, 132, 160]) {
+      it(`waltz ${bpm}: 3 beats per bar with the accent on beat 1`, () => {
+        const g = detectTempo(waltz(bpm, 40, bpm), 44100)!;
+        expect(g).not.toBeNull();
+        expect(Math.abs(g.bpm - bpm)).toBeLessThanOrEqual(0.5);
+        expect(g.beatsPerBar).toBe(3);
+        expect(barError(g, GROOVE_START)).toBeLessThanOrEqual(0.03);
+      });
+    }
+
+    /** Adds a chord (3 upper harmonics of a new root each bar, changing on the downbeat). */
+    function withChords(ch: Float32Array[], bpm: number, sr = 44100): Float32Array[] {
+      const bar = 240 / bpm, roots = [55, 65.4, 49, 73.4];
+      return ch.map((c) => c.map((v, i) => {
+        const t = i / sr, n = roots[Math.floor(Math.max(0, t - GROOVE_START) / bar) % 4];
+        return v + 0.05 * (Math.sin(2 * Math.PI * 4 * n * t) + Math.sin(2 * Math.PI * 5 * n * t) + Math.sin(2 * Math.PI * 6 * n * t));
+      }));
+    }
+
+    // Kick on 1 and 3 and snare on 2 and 4 alone cannot tell beat 1 from beat 3; the chord change can.
+    // (Drums plus one held bass note per bar is not enough: on GTZAN, scoring a bass change on a
+    // beat as evidence for beat 1 lowered the downbeat F-measure, since bass lines often move on 3.)
+    it("4/4 grooves with chords stay in 4 with the downbeat on the chord change", () => {
+      const backbeat: Pattern = (s) => [s === 0 || s === 8 ? 0.8 : 0, s === 4 || s === 12 ? 0.6 : 0, s % 2 === 0 ? 0.3 : 0];
+      for (const bpm of [80, 92, 110, 128, 150, 170]) {
+        const g = detectTempo(withChords(groove(bpm, 40, backbeat, bpm + 1), bpm), 44100)!;
+        expect(g.beatsPerBar).toBe(4);
+        expect(Math.abs(g.bpm - bpm)).toBeLessThanOrEqual(0.5);
+        expect(barError(g, GROOVE_START)).toBeLessThanOrEqual(0.03);
+      }
+    });
+
+    it("short audio is never called 3/4 on too little evidence", () => {
+      const backbeat: Pattern = (s) => [s === 0 || s === 8 ? 0.8 : 0, s === 4 || s === 12 ? 0.6 : 0, s % 2 === 0 ? 0.3 : 0];
+      const g = detectTempo(groove(120, 6, backbeat, 7), 44100)!;
+      expect(g.beatsPerBar).toBe(4);
+    });
+
+    it("four-on-the-floor at 95 BPM is not doubled", () => {
+      const fourOnFloor: Pattern = (s) => [s % 4 === 0 ? 0.8 : 0, s === 4 || s === 12 ? 0.5 : 0, s % 4 === 2 ? 0.35 : 0];
+      const g = detectTempo(groove(95, 40, fourOnFloor, 95), 44100)!;
+      expect(Math.abs(g.bpm - 95)).toBeLessThanOrEqual(0.5);
+    });
+
+    it("a slow sine sweep has no tempo", () => {
+      const sr = 44100, sec = 30;
+      const x = new Float32Array(sr * sec);
+      let ph = 0;
+      for (let i = 0; i < x.length; i++) {
+        ph += (2 * Math.PI * 100 * Math.pow(20, i / x.length)) / sr; // 100 Hz -> 2 kHz, exponential
+        x[i] = 0.3 * Math.sin(ph);
+      }
+      expect(detectTempo([x], sr)).toBeNull();
+    });
+  });
+
   it("analyses a 4-minute 44.1 kHz stereo song quickly", () => {
     const ch = beatTrack(123, 0.05, 240, 44100, 2, 11);
     detectTempo(beatTrack(123, 0.05, 10, 44100, 2, 12), 44100); // warm up the JIT
@@ -326,6 +405,17 @@ describe("metronome", () => {
     const m = gridFromTaps([3.2, 3.8, 4.4, 5.0], null)!;
     expect(m.bpm).toBeCloseTo(100, 6);
     expect(beatsInRange(m, 3, 4).find((b) => Math.abs(b.time - 3.2) < 1e-6)?.accent).toBe(true);
+  });
+
+  it("withBeatsPerBar changes the meter and keeps the BPM and the downbeat", () => {
+    const g: BeatGrid = { bpm: 120, firstBeat: 1.7, beatsPerBar: 4, confidence: 0.8 };
+    const w = withBeatsPerBar(g, 3);
+    expect(w.beatsPerBar).toBe(3);
+    expect(w.bpm).toBe(120);
+    expect(w.confidence).toBe(0.8);
+    expect(w.firstBeat).toBeCloseTo(0.2, 9); // 1.7 s mod a 1.5 s bar: same downbeat, normalised
+    expect(withBeatsPerBar(g, 4)).toBe(g);
+    expect(withBeatsPerBar(w, 4).firstBeat).toBeCloseTo(0.2, 9);
   });
 
   it("shiftDownbeat moves the accent by whole beats", () => {

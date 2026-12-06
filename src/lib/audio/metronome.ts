@@ -84,6 +84,17 @@ export function gridFromTaps(times: readonly number[], base: BeatGrid | null): B
   return { bpm, firstBeat: normalise(down, beat * beatsPerBar), beatsPerBar, confidence: base?.confidence ?? 0 };
 }
 
+/** Beats per bar the metronome can be set to (the detector reports 3 or 4). */
+export const METER_CHOICES = [3, 4] as const;
+
+/** Change the meter (beats per bar), keeping the BPM and the current downbeat. */
+export function withBeatsPerBar(grid: BeatGrid, beatsPerBar: number): BeatGrid {
+  const bpb = Math.max(1, Math.round(beatsPerBar));
+  if (!Number.isFinite(bpb) || bpb === grid.beatsPerBar) return grid;
+  const next = { ...grid, beatsPerBar: bpb };
+  return { ...next, firstBeat: normalise(grid.firstBeat, barLength(next)) };
+}
+
 /** Move the accent (downbeat) by a whole number of beats (positive = later). */
 export function shiftDownbeat(grid: BeatGrid, beats: number): BeatGrid {
   const t = grid.firstBeat + Math.round(beats) * (60 / grid.bpm);

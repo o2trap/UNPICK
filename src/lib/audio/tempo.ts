@@ -1,23 +1,44 @@
 /**
- * Tempo, beat-phase and downbeat detection from decoded PCM. Pure TypeScript, no DOM:
- * runs in a worker (see workers/analysis.worker.ts) or in tests.
+ * Tempo, beat-phase, meter and downbeat detection from decoded PCM. Pure TypeScript, no DOM:
+ * runs in a worker (see workers/analysis.worker.ts) or in tests. The result is one constant-tempo
+ * grid; null means there is no steady beat to report.
  *
- * Pipeline:
+ * Pipeline (dev-split numbers are GTZAN, 498 clips with human beat annotations):
  *  1. Mono mix + decimation to ~5.5 kHz (beat information lives well below 2.7 kHz).
  *  2. STFT magnitude (256-point Hann = 46 ms, 64-sample = ~11.6 ms hop; two real frames per
- *     complex FFT).
- *  3. Log-compressed spectral flux, half-wave rectified, local mean subtracted. Bands: full band
- *     (beat tracking), < 1.5 kHz, < 150 Hz (kick → downbeat), plus a linear-magnitude flux over
- *     40 Hz – 1 kHz (kick/snare/bass; hi-hats barely count) for octave and phase decisions.
- *     Audio without real transients (silence, sustained tones, drones, noise) gets no tempo.
- *  4. Autocorrelation comb tempogram over 60–200 BPM with a mild log-normal prior at 120 BPM.
- *  5. Octave checks: off-beats nearly as strong as the beats → double the tempo; kick/snare only
- *     on alternate beats (slow songs with 8th-note hats) → halve it. Near-ties lower the confidence.
- *  6. Fine BPM search (coarse 0.05 then 0.01 BPM) maximising the phase-folded onset peak over
- *     the whole song; the beat phase is the folded peak (parabolically interpolated), moved by
- *     half a beat when the kick/snare energy sits on the other half (loud off-beat hats/skanks).
- *  7. Downbeat: of the beatsPerBar candidate phases, the one with the most kick energy plus the
- *     most harmonic (bass/chord) change.
+ *     complex FFT) and onset envelopes (spectral flux, half-wave rectified, local mean
+ *     subtracted): `full` (fixed-gain log flux: beat phase, gates, octave features), `tempo` (log
+ *     flux with the gain set from the RMS, so it does not depend on the recording level), `low`
+ *     (< 150 Hz log flux), and linear-magnitude fluxes over 40 Hz – 1 kHz (`lin`: kick, snare,
+ *     bass; hi-hats barely count) and 40–150 Hz (`linLow`: kick).
+ *  3. Gate: audio without real transients (silence, sustained tones, drones, noise) gets no
+ *     tempo. Soft music (legato classical) is told from noise by how much of its onset envelope
+ *     survives a ~0.2 s smoothing, and from beating drones and sine sweeps by a spectrum that
+ *     changes between 4 s blocks and fills more than a few bins.
+ *  4. Tempo family: autocorrelation comb x Fourier tempogram over 60–200 BPM with a mild
+ *     log-normal prior, averaged over 8 s windows and the tempo/lin/low envelopes. The global
+ *     comb with the prior then picks the octave within that family; the fine search (0.05 then
+ *     0.01 BPM, maximising the phase-folded onset peak over the whole song) and a 3:2 check follow.
+ *  5. Metrical level: t/2, t or 2t (reported range 40–250 BPM), chosen by a linear score (tempo
+ *     prior, comb strength, off-beat/beat and alternate-beat ratios in the full, kick/snare and
+ *     kick bands, a four-on-the-floor kick pulse) fitted to human tapping on GTZAN plus
+ *     unit-test-style synthetic grooves; in long songs measured per 15 s window so tempo drift
+ *     does not smear the ratios.
+ *  6. Beats: a dynamic-programming beat tracker (Ellis 2007) follows the beats at that tempo on
+ *     a full-band + kick/snare envelope; the final BPM and phase are the least-squares constant
+ *     grid through the tracked beats.
+ *  7. Meter: 3 beats per bar when kick, kick/snare, chord and bass changes repeat clearly more
+ *     every 3 (and 6) beats than every 4 (and 8); otherwise 4.
+ *  8. Downbeat: beat-synchronous chroma (1024-point STFT, per-beat median) and onset features,
+ *     scored per bar position with weights fitted on GTZAN: chord changes on 1 (or just before),
+ *     kick on 1, no bass move on 2, backbeat on 2 and 4.
+ *  9. Confidence: prominence of the folded and comb peaks, scaled down for weak onsets and for
+ *     octave or off-beat near-ties.
+ * Baseline (comb + hand octave rules + fold phase + kick/chord downbeat) -> this, on the
+ * held-out GTZAN split (500 clips, never tuned on; dev split in brackets): tempo within 4%
+ * .704 -> .756 (.713 -> .791), allowing x2/x3 octave errors .880 -> .940 (.896 -> .940), beat
+ * F-measure .724 -> .832 (.735 -> .842), downbeat F-measure .340 -> .580 (.373 -> .672), clips
+ * without a tempo 18 -> 0 (19 -> 0).
  */
 import { FFT } from "@/lib/dsp/fft";
 import type { BeatGrid } from "@/types/tempo";
@@ -27,11 +48,83 @@ const N_FFT = 256;
 const HOP = 64;
 const MIN_BPM = 60;
 const MAX_BPM = 200;
+/**
+ * Range of reported tempos. The octave step may halve or double the coarse tempo into it: on the
+ * GTZAN dev split 4% of the annotated tempos are below 60 and 4% above 200 (country, reggae and
+ * metal tapped at 200-270), unreachable with 60-200. Widening it is worth +3-4% Acc1 by itself
+ * once the octave choice is good (cross-validated: 359 -> 376 of 479 clips; in this pipeline the
+ * octave candidates limited to 60-200 cost .783 -> .779 dev Acc1); the metronome takes 300.
+ */
+const OUT_MIN = 40;
+const OUT_MAX = 250;
+/**
+ * Octave choice: score(T) = OCTAVE_W . features(T) for T in {t/2, t, 2t}, highest wins (a
+ * conditional logit; features in octaveFeatures). Fitted by L2-regularised maximum likelihood on
+ * the GTZAN dev split plus 26 synthetic grooves/click tracks in the style of the unit tests (other
+ * tempos and seeds, weighted x10 so the app's conventions hold: half-time and one-drop at their
+ * slow tempo, click tracks at the click rate). On the baseline's coarse tempo: dev Acc1 .713 ->
+ * .757 (5-fold CV 376.5 of the 479 clips with a tempo, vs 355 for the old double/halve rules);
+ * fitted on GTZAN alone it cross-validates worse (374). In this pipeline (tempogram family, soft
+ * music gate) it adds .743 -> .783 dev Acc1. Refitting it here on the same 26 grooves picks the
+ * same 389 of 498 dev clips; a larger synthetic set (49 grooves, 30/40 s) showed that no weight
+ * vector of these 7 features gets every fast click track and drum & bass groove right, so the
+ * fitted weights are kept as they are (all 25 unit tests pass with them). The weights were fitted
+ * on dev, and about half of the dev gain holds on the held-out split (merged: Acc1 +7.0 dev, +3.4
+ * held out, vs baseline).
+ * Weights, in feature order (features are on comparable 0..1 or log scales):
+ *   6.04  log-normal prior -0.5*log2(T/OCTAVE_PRIOR_BPM)^2: sigma = 1/sqrt(6.04) = 0.41 octave;
+ *         the fitted centre is 123 BPM (fitting a free linear term moved it < 1 BPM).
+ *  10.25  log of the 4-harmonic autocorrelation comb (full band) at T: periodicity evidence.
+ *  -2.81  kick (< 150 Hz) ratio between alternate beats: kicks on every beat alike => T too slow.
+ *   2.33  full-band off-beat/beat ratio (half a beat or, for swung 8ths, two thirds of a beat
+ *         after the beat, whichever is stronger), and
+ *  -3.90  its excess over OFFBEAT_KNEE: moderate off-beats (8th-note hats) mean T is the tapped
+ *         level, but off-beats as strong as the beats (> 0.85: click tracks, 16th-note grooves)
+ *         mean T is half the tempo. GTZAN medians: 0.47 at the right octave, 0.70 at half.
+ *  -1.90  kick/snare (40 Hz-1 kHz) off-beat/beat ratio: kick and snare on the off-beats => too slow.
+ *  -3.60  backbeat at half the tempo (backbeatAtHalf): T is twice a kick-snare backbeat.
+ *   3     kick pulse (added after the fit, not refitted): kicks alike on every beat
+ *         (alternate-beat ratio above KICK_PULSE_ALT), the kick band at most KICK_PULSE_OFF as
+ *         strong half a beat later, times 1 - the kick/snare off-beat ratio. Four on the floor
+ *         at 80-110 BPM went to double: the kick alternation and knee terms read "kick on every
+ *         beat + open hats on the off-beats" as a half-tempo click track.
+ * The last two were checked as a pair (OCTAVE_W otherwise frozen): dev 389 -> 393 of
+ * 498 clips on the octave choice (9 fixed, 5 broken; disco 3 fixed), the unit-test-style grooves
+ * still 26/26, new house/swing grooves (34) 26 -> 32, the verifier's synthetic
+ * styles (3 conditions) 139 -> 152 of 189. Neighbouring settings (ALT
+ * 0.6-0.8, OFF 0.3-0.5, weight 2-4) gave dev 390-394. A full refit of all weights with these
+ * grooves added cost 3-12 cross-validated dev clips, so the weights were not refitted. The
+ * swing change alone (off-beat at 2/3) is dev 389 -> 390, stress 139 -> 145.
+ * Ablation, refitted without each (CV clips of 479; prior + comb alone 353): no comb 353.5, no
+ * kick alternation 357.5, no full-band off-beat ratio 372, no knee 375 (half-time grooves go to
+ * double), no kick/snare off-beat ratio 370, no backbeat feature 370. Kick/snare- or mid-band
+ * combs, onset density, band-energy x tempo terms and beat hit rates added <= +1 and were dropped.
+ */
+const OCTAVE_PRIOR_BPM = 123;
+const KICK_PULSE_ALT = 0.7;
+const KICK_PULSE_OFF = 0.5;
+const OFFBEAT_KNEE = 0.85;
+const OCTAVE_W = [6.04, 10.25, -2.81, 2.33, -3.9, -1.9, -3.6, 3];
+/**
+ * Octave features of audio longer than OCT_WHOLE_MAX_SEC are averaged over half-overlapping
+ * windows of OCT_WINDOW_SEC, each with its own beat phase (see the octave step). Measured on the
+ * dev clips looped to 180 s (every 4th clip, n=250): Acc1 .676 with whole-song features, .796
+ * windowed (.804 on the 30 s clips); a synthetic 180 s backbeat at 120 BPM ±2%: 240 -> 120 BPM.
+ * Up to 45 s (GTZAN's 30 s clips, where OCTAVE_W was fitted) the whole audio is one window.
+ */
+const OCT_WINDOW_SEC = 15;
+const OCT_WHOLE_MAX_SEC = 45;
 const PRIOR_CENTER = 120;
 const PRIOR_SIGMA_OCT = 1;
 const BEATS_PER_BAR = 4;
 const LOG_GAIN = 1000;
+/** Tempo-envelope log gain relative to the signal RMS (see onsetEnvelopes). */
+const TEMPO_GAIN_RMS = 20;
 const FOLD_BINS = 96;
+/** Tempogram grid step (BPM); the fine search refines to 0.01. */
+const BPM_STEP = 0.25;
+/** Tempogram window (s): long enough for ~10 beats at 60 BPM, short against tempo drift. */
+const TEMPO_WINDOW_SEC = 8;
 /**
  * Correction from onset-envelope peak to the true attack (seconds), measured on synthetic
  * clicks/kicks (~+10 ms) and the fixture song (~+4 ms): the log-flux of an attack peaks while it
@@ -46,12 +139,18 @@ const ENVELOPE_LATENCY_SEC = 0.008;
 export const MANUAL_BEAT_GRID: BeatGrid = { bpm: 120, firstBeat: 0, beatsPerBar: BEATS_PER_BAR, confidence: 0 };
 
 interface Envelopes {
+  /** Mean spectral change between consecutive 4 s blocks (see SOFT_CHANGE_MIN). */
+  spectralChange: number;
+  /** Mean fraction of 40 Hz – 1 kHz bins within 20 dB of a 4 s block's loudest (see SOFT_BREADTH_MIN). */
+  spectralBreadth: number;
   full: Float32Array;
-  mid: Float32Array;
+  /**
+   * Full-band log flux with the log gain scaled to the signal's RMS (level-independent), for the
+   * tempogram. `full` uses a fixed gain, so quiet recordings get a nearly linear (loudest-partial-
+   * dominated) flux there; the transient gate's thresholds are measured on `full`.
+   */
+  tempo: Float32Array;
   low: Float32Array;
-  /** Low/mid spectrum (40 Hz – 1 kHz, linear magnitude) per frame, frame-major, tonalDims wide. */
-  tonal: Float32Array;
-  tonalDims: number;
   frameRate: number;
   /** Linear-magnitude flux, 40 Hz – 1 kHz (kick/snare/bass weighted; hi-hats barely count). */
   lin: Float32Array;
@@ -92,8 +191,7 @@ function onsetEnvelopes(x: Float32Array, rate: number): Envelopes {
   const nFrames = Math.floor(x.length / HOP) + 1;
   const nBins = N_FFT / 2 + 1;
   const lowBins = Math.max(2, Math.min(nBins, Math.ceil((150 * N_FFT) / rate)));
-  const midBins = Math.min(nBins, Math.ceil((1500 * N_FFT) / rate));
-  // Bass/chord content: chord and bass-note changes mostly happen on downbeats.
+  // 40 Hz – 1 kHz linear magnitudes per frame (frame-major), for the kick/snare/bass fluxes below.
   const tonalLo = Math.max(1, Math.round((40 * N_FFT) / rate));
   const tonalHi = Math.min(nBins - 1, Math.round((1000 * N_FFT) / rate));
   const tonalDims = Math.max(1, tonalHi - tonalLo + 1);
@@ -106,11 +204,31 @@ function onsetEnvelopes(x: Float32Array, rate: number): Envelopes {
   const cur = new Float32Array(nBins);
   let next = new Float32Array(nBins);
   const full = new Float32Array(nFrames);
-  const mid = new Float32Array(nFrames);
   const low = new Float32Array(nFrames);
+  const tempo = new Float32Array(nFrames);
   const tonal = new Float32Array(nFrames * tonalDims);
   const half = N_FFT / 2;
 
+  // Level-normalised log gain for the tempo envelope: log(1 + g|X|) is ~linear below 1/g and
+  // ~log above, so g/RMS puts that knee at the same place relative to the music's level.
+  // Measured on dev (tempo envelope only): fixed gain 1000 (= `full`) Acc2 .930, 100 .932, 30 .924;
+  // RMS-scaled 10/RMS .936, 20/RMS .936, 30/RMS .940, 100/RMS .934.
+  let rms = 0;
+  for (let i = 0; i < x.length; i++) rms += x[i] * x[i];
+  rms = Math.sqrt(rms / Math.max(1, x.length));
+  const tempoGain = TEMPO_GAIN_RMS / Math.max(rms, 1e-9);
+  const mags = new Float32Array(2 * nBins);
+  let prevT = new Float32Array(nBins);
+  const curT = new Float32Array(nBins);
+  let nextT = new Float32Array(nBins);
+  const tempoFlux = (frame: number, a: Float32Array, b: Float32Array) => {
+    let s = 0;
+    for (let k = 1; k < nBins; k++) {
+      const d = b[k] - a[k];
+      if (d > 0) s += d;
+    }
+    tempo[frame] = s;
+  };
   const fill = (buf: Float64Array, frame: number) => {
     const start = frame * HOP - half; // frame centred on frame * HOP
     if (start >= 0 && start + N_FFT <= x.length) {
@@ -123,17 +241,15 @@ function onsetEnvelopes(x: Float32Array, rate: number): Envelopes {
     }
   };
   const flux = (frame: number, a: Float32Array, b: Float32Array) => {
-    let f = 0, m = 0, l = 0;
+    let f = 0, l = 0;
     for (let k = 1; k < nBins; k++) {
       const d = b[k] - a[k];
       if (d > 0) {
         f += d;
-        if (k < midBins) m += d;
         if (k < lowBins) l += d;
       }
     }
     full[frame] = f;
-    mid[frame] = m;
     low[frame] = l;
   };
   // Fast natural log of the 2*nBins values in lnBuf (all >= 1), in place. ~1e-4 abs error,
@@ -165,6 +281,8 @@ function onsetEnvelopes(x: Float32Array, rate: number): Envelopes {
       const bi = -0.5 * (re[k] - re[nk]);
       const ma = Math.sqrt(ar * ar + ai * ai);
       const mb = Math.sqrt(br * br + bi * bi);
+      mags[k] = ma;
+      mags[nBins + k] = mb;
       lnBuf[k] = 1 + LOG_GAIN * ma;
       lnBuf[nBins + k] = 1 + LOG_GAIN * mb;
       if (k >= tonalLo && k < tonalLo + tonalDims) {
@@ -182,6 +300,17 @@ function onsetEnvelopes(x: Float32Array, rate: number): Envelopes {
     const t = prev;
     prev = next;
     next = t;
+    for (let i = 0; i < 2 * nBins; i++) lnBuf[i] = 1 + tempoGain * mags[i];
+    fastLn();
+    for (let k = 0; k < nBins; k++) {
+      curT[k] = lnBuf[k];
+      nextT[k] = lnBuf[nBins + k];
+    }
+    if (fr > 0) tempoFlux(fr, prevT, curT);
+    if (fr + 1 < nFrames) tempoFlux(fr + 1, curT, nextT);
+    const tT = prevT;
+    prevT = nextT;
+    nextT = tT;
   }
   const frameRate = rate / HOP;
   const w = Math.max(1, Math.round(frameRate * 0.25)); // ±0.25 s local mean
@@ -202,13 +331,75 @@ function onsetEnvelopes(x: Float32Array, rate: number): Envelopes {
     lin[n] = f;
     linLow[n] = fl;
   }
-  return { full: rectify(full, w), mid: rectify(mid, w), low: rectify(low, w), lin: rectify(lin, w), linLow: rectify(linLow, w), tonal, tonalDims, frameRate };
+  // Spectral change (see SOFT_CHANGE_MIN): cosine distance between the per-bin maximum magnitudes
+  // of consecutive 4 s blocks, averaged; spectral breadth (SOFT_BREADTH_MIN): the fraction of bins
+  // whose block maximum is within 20 dB of the block's loudest bin. The maximum (not the mean)
+  // over a block longer than any slow beating cycle makes a beating drone's blocks identical.
+  // The first and last 0.5 s are skipped: frames that overhang the ends of the audio are truncated,
+  // which smears every partial over all bins (a 10 s drone measured 0.035 with them, 0.006 without).
+  const blk = Math.round(frameRate * 4), edge = Math.round(frameRate * 0.5);
+  let chg = 0, nChg = 0, active = 0;
+  const mxA = new Float64Array(tonalDims), mxB = new Float64Array(tonalDims);
+  for (let a = edge; a + 2 * blk <= nFrames - edge; a += blk) {
+    mxA.fill(0); mxB.fill(0);
+    for (let n = a; n < a + blk; n++) for (let p = 0; p < tonalDims; p++) { const v = tonal[n * tonalDims + p]; if (v > mxA[p]) mxA[p] = v; }
+    for (let n = a + blk; n < a + 2 * blk; n++) for (let p = 0; p < tonalDims; p++) { const v = tonal[n * tonalDims + p]; if (v > mxB[p]) mxB[p] = v; }
+    let ab = 0, aa = 0, bb = 0;
+    for (let p = 0; p < tonalDims; p++) { ab += mxA[p] * mxB[p]; aa += mxA[p] * mxA[p]; bb += mxB[p] * mxB[p]; }
+    if (aa > 0 && bb > 0) { chg += 1 - ab / Math.sqrt(aa * bb); nChg++; }
+    let mx = 0;
+    for (let p = 0; p < tonalDims; p++) mx = Math.max(mx, mxA[p]);
+    for (let p = 0; p < tonalDims; p++) if (mxA[p] > 0.1 * mx) active++;
+  }
+  const spectralChange = nChg ? chg / nChg : 0;
+  const spectralBreadth = nChg ? active / nChg / tonalDims : 0;
+  return { spectralChange, spectralBreadth, full: rectify(full, w), tempo: rectify(tempo, w), low: rectify(low, w), lin: rectify(lin, w), linLow: rectify(linLow, w), frameRate };
 }
 
 function percentile(e: Float32Array, q: number): number {
   if (!e.length) return 0;
   const sorted = Float32Array.from(e).sort();
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+}
+
+/** Centred Hann-window smoothing (half-width h frames). */
+function smooth(e: Float32Array, h: number): Float32Array {
+  const n = e.length;
+  const w = new Float64Array(2 * h + 1);
+  let ws = 0;
+  for (let k = -h; k <= h; k++) {
+    w[k + h] = 0.5 + 0.5 * Math.cos((Math.PI * k) / (h + 1));
+    ws += w[k + h];
+  }
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    for (let k = Math.max(-h, -i); k <= h && i + k < n; k++) s += e[i + k] * w[k + h];
+    out[i] = s / ws;
+  }
+  return out;
+}
+
+/**
+ * Fraction of the envelope's standard deviation that survives a centred Hann smoothing of ±h
+ * frames. Uncorrelated frame-to-frame jitter (noise) loses most of it; onsets that rise and decay
+ * over several frames, repeating at musical rates, keep more. The first/last `margin` frames are
+ * skipped: the audio starting or stopping is an onset of its own (a drone looked like music).
+ */
+function smoothRetention(e: Float32Array, margin: number, h: number): number {
+  const a = Math.max(h, margin), b = e.length - Math.max(h, margin);
+  if (b - a < 10) return 0;
+  const s = smooth(e, h);
+  const sd = (v: Float32Array) => {
+    let m = 0;
+    for (let i = a; i < b; i++) m += v[i];
+    m /= b - a;
+    let q = 0;
+    for (let i = a; i < b; i++) q += (v[i] - m) * (v[i] - m);
+    return Math.sqrt(q / (b - a));
+  };
+  const d = sd(e);
+  return d > 0 ? sd(s) / d : 0;
 }
 
 /** Subtract a centred moving average, then half-wave rectify. */
@@ -298,46 +489,326 @@ function sumAtBeats(e: Float32Array, start: number, period: number, m: number, j
 }
 
 /**
- * Harmonic change at each beat: L1 distance between the normalised low/mid spectrum of the beat
- * interval starting there and of the previous one (skipping each beat's first quarter, where the
- * drum transient sits). Chords and bass notes usually change on downbeats.
+ * Dynamic-programming beat tracker (Ellis 2007): the beat sequence maximising onset strength at
+ * the beats minus a penalty for inter-beat intervals that deviate from `period` (log-ratio
+ * squared, weighted by `tightness`). Returns beat positions in frames (ascending).
  */
-function tonalNovelty(tonal: Float32Array, dims: number, nFrames: number, start: number, period: number): { first: number; nov: Float64Array } {
-  let first = start;
-  while (first - period >= 0) first -= period;
-  const nBeats = Math.max(0, Math.floor((nFrames - first) / period));
-  const nov = new Float64Array(nBeats);
-  let prev = new Float64Array(dims);
-  let c = new Float64Array(dims);
-  let hasPrev = false;
-  for (let b = 0; b < nBeats; b++) {
-    c.fill(0);
-    const a = Math.max(0, Math.ceil(first + (b + 0.25) * period)), e = Math.min(nFrames, Math.ceil(first + (b + 1) * period));
-    for (let n = a; n < e; n++) for (let p = 0, o = n * dims; p < dims; p++) c[p] += tonal[o + p];
-    let sum = 0;
-    for (let p = 0; p < dims; p++) sum += c[p];
-    if (!(sum > 0)) {
-      hasPrev = false;
-      continue;
+function trackBeats(e: Float32Array, period: number, tightness: number): Float64Array {
+  const n = e.length;
+  let s = 0, s2 = 0;
+  for (let i = 0; i < n; i++) { s += e[i]; s2 += e[i] * e[i]; }
+  const sd = Math.sqrt(Math.max(1e-12, s2 / n - (s / n) ** 2));
+  const lo = Math.max(1, Math.round(period / 2)), hi = Math.max(lo + 1, Math.round(period * 2));
+  const pen = new Float64Array(hi + 1);
+  for (let L = lo; L <= hi; L++) pen[L] = -tightness * Math.log(L / period) ** 2;
+  const score = new Float64Array(n);
+  const back = new Int32Array(n).fill(-1);
+  for (let t = 0; t < n; t++) {
+    let best = 0, arg = -1;
+    for (let L = lo, end = Math.min(hi, t); L <= end; L++) {
+      const v = score[t - L] + pen[L];
+      if (v > best) { best = v; arg = t - L; }
     }
-    for (let p = 0; p < dims; p++) c[p] /= sum;
-    if (hasPrev) {
-      let d = 0;
-      for (let p = 0; p < dims; p++) d += Math.abs(c[p] - prev[p]);
-      nov[b] = d;
-    }
-    const t = prev;
-    prev = c;
-    c = t;
-    hasPrev = true;
+    score[t] = e[t] / sd + best;
+    back[t] = arg;
   }
-  return { first, nov };
+  let t = Math.max(0, n - hi);
+  for (let i = t; i < n; i++) if (score[i] > score[t]) t = i;
+  const beats: number[] = [];
+  for (; t >= 0; t = back[t]) beats.push(t);
+  beats.reverse();
+  return Float64Array.from(beats);
 }
 
-/** Each element's relative excess over the mean (0 when all equal or all zero). */
-function excess(v: number[]): number[] {
-  const m = v.reduce((a, b) => a + b, 0) / v.length;
-  return v.map((x) => (m > 0 ? x / m - 1 : 0));
+/**
+ * Least-squares constant grid through tracked beats: beat k gets index round(interval/period)
+ * after its predecessor (so a skipped beat doesn't shift the rest), then position = a + T*index
+ * is fitted, beats off by more than a fifth of a beat dropped and the line refitted (twice).
+ * Plain LS follows gradual drift best (synthetic 118→122 BPM over 4 min: 120.01 BPM; a
+ * median-anchored start gave 120.17 and changed nothing on GTZAN; outlier bands of 0.1/0.2/0.3
+ * beat and a max-inliers search at ±70 ms all scored within 0.001 BeatF).
+ */
+function fitGrid(b: Float64Array, period: number): { period: number; phase: number } | null {
+  const m = b.length;
+  if (m < 8) return null;
+  const idx = new Float64Array(m);
+  for (let k = 1; k < m; k++) idx[k] = idx[k - 1] + Math.max(1, Math.round((b[k] - b[k - 1]) / period));
+  let T = period, a = b[0];
+  const use = new Uint8Array(m).fill(1);
+  for (let it = 0; it < 3; it++) {
+    let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let k = 0; k < m; k++) if (use[k]) { n++; sx += idx[k]; sy += b[k]; sxx += idx[k] * idx[k]; sxy += idx[k] * b[k]; }
+    const den = n * sxx - sx * sx;
+    if (n < 8 || !(den > 0)) return null;
+    T = (n * sxy - sx * sy) / den;
+    a = (sy - T * sx) / n;
+    for (let k = 0; k < m; k++) use[k] = Math.abs(b[k] - a - T * idx[k]) < 0.2 * period ? 1 : 0;
+  }
+  // Phase anchored at the middle of the tracked beats, so rounding the BPM afterwards moves
+  // both ends of the grid equally.
+  return { period: T, phase: a + T * Math.round(idx[m - 1] / 2) };
+}
+
+const CHROMA_N = 1024;
+const CHROMA_HOP = 512;
+
+/**
+ * Beat-synchronous pitch-class profiles. A 1024-point STFT (186 ms, 5.4 Hz bins at 5.5 kHz) is
+ * fine enough for pitch classes from ~100 Hz up; the 256-point onset STFT (21.5 Hz bins) is not.
+ * Each beat b (interval [first + b*period, first + (b+1)*period) in envelope frames) gets the
+ * chroma (200–2000 Hz) and bass chroma (45–200 Hz) of the per-bin median magnitude over the frames
+ * centred in it, skipping its first fifth. The median (a one-beat harmonic/percussive split) keeps
+ * kick and snare hits out of the profiles: with the mean, a kick on beat 1 alone made the bass
+ * profile "change" around it and outvoted the kick itself on the synthetic test grooves.
+ */
+function beatChroma(x: Float32Array, rate: number, first: number, period: number, nBeats: number): { chroma: Float64Array; bass: Float64Array } {
+  const chroma = new Float64Array(nBeats * 12);
+  const bass = new Float64Array(nBeats * 12);
+  const nBins = CHROMA_N / 2 + 1;
+  const kLo = Math.max(1, Math.ceil((45 * CHROMA_N) / rate));
+  const kHi = Math.min(nBins - 1, Math.floor((2000 * CHROMA_N) / rate));
+  const nK = Math.max(0, kHi - kLo + 1);
+  const pc = new Int8Array(nK);
+  const isBass = new Uint8Array(nK);
+  for (let i = 0; i < nK; i++) {
+    const f = ((kLo + i) * rate) / CHROMA_N;
+    const midi = Math.round(12 * Math.log2(f / 440) + 69);
+    pc[i] = ((midi % 12) + 12) % 12;
+    isBass[i] = f <= 200 ? 1 : 0;
+  }
+  const fft = new FFT(CHROMA_N);
+  const win = new Float64Array(CHROMA_N);
+  for (let i = 0; i < CHROMA_N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / CHROMA_N);
+  const re = new Float64Array(CHROMA_N);
+  const im = new Float64Array(CHROMA_N);
+  const half = CHROMA_N / 2;
+  const maxFrames = Math.ceil((period * HOP) / CHROMA_HOP) + 2;
+  const mags = new Float32Array(maxFrames * nK);
+  const col = new Float32Array(maxFrames);
+  const fill = (buf: Float64Array, c: number) => {
+    for (let i = 0, s = c - half; i < CHROMA_N; i++, s++) buf[i] = s >= 0 && s < x.length ? x[s] * win[i] : 0;
+  };
+  for (let b = 0; b < nBeats; b++) {
+    // Frame centres (samples) in the beat, after its first fifth.
+    const s0 = (first + (b + 0.2) * period) * HOP, s1 = (first + (b + 1) * period) * HOP;
+    const c0 = Math.ceil(s0), count = Math.min(maxFrames, Math.max(1, Math.floor((s1 - c0) / CHROMA_HOP) + 1));
+    for (let f = 0; f < count; f += 2) {
+      fill(re, c0 + f * CHROMA_HOP);
+      if (f + 1 < count) fill(im, c0 + (f + 1) * CHROMA_HOP);
+      else im.fill(0);
+      fft.transform(re, im);
+      for (let i = 0; i < nK; i++) {
+        const k = kLo + i, nk = CHROMA_N - k;
+        const ar = 0.5 * (re[k] + re[nk]), ai = 0.5 * (im[k] - im[nk]);
+        mags[f * nK + i] = Math.sqrt(ar * ar + ai * ai);
+        if (f + 1 < count) {
+          const br = 0.5 * (im[k] + im[nk]), bi = -0.5 * (re[k] - re[nk]);
+          mags[(f + 1) * nK + i] = Math.sqrt(br * br + bi * bi);
+        }
+      }
+    }
+    for (let i = 0; i < nK; i++) {
+      for (let f = 0; f < count; f++) col[f] = mags[f * nK + i];
+      const sorted = col.subarray(0, count).sort();
+      const v = count % 2 ? sorted[count >> 1] : 0.5 * (sorted[count / 2 - 1] + sorted[count / 2]);
+      if (isBass[i]) bass[b * 12 + pc[i]] += v;
+      else chroma[b * 12 + pc[i]] += v;
+    }
+  }
+  return { chroma, bass };
+}
+
+/**
+ * Novelty of 12-d profiles at each beat at a time scale of w beats: cosine distance between the
+ * summed profiles of beats [b, b+w) and [b-w, b). NaN where the context is incomplete or silent.
+ */
+function profileNovelty(v: Float64Array, nBeats: number, w: number): Float64Array {
+  const out = new Float64Array(nBeats).fill(NaN);
+  const a = new Float64Array(12), c = new Float64Array(12);
+  for (let b = w; b + w <= nBeats; b++) {
+    a.fill(0);
+    c.fill(0);
+    for (let i = 0; i < w; i++) for (let p = 0; p < 12; p++) {
+      a[p] += v[(b - w + i) * 12 + p];
+      c[p] += v[(b + i) * 12 + p];
+    }
+    let ab = 0, aa = 0, cc = 0;
+    for (let p = 0; p < 12; p++) { ab += a[p] * c[p]; aa += a[p] * a[p]; cc += c[p] * c[p]; }
+    if (aa > 0 && cc > 0) out[b] = 1 - ab / Math.sqrt(aa * cc);
+  }
+  return out;
+}
+
+/** Peak value (max within ±1 frame) of an envelope at each beat. */
+function beatPeaks(e: Float32Array, first: number, period: number, nBeats: number): Float64Array {
+  const out = new Float64Array(nBeats);
+  for (let b = 0; b < nBeats; b++) {
+    const i = Math.round(first + b * period);
+    let v = 0;
+    for (let k = i - 1; k <= i + 1; k++) if (k >= 0 && k < e.length && e[k] > v) v = e[k];
+    out[b] = v;
+  }
+  return out;
+}
+
+/** Mean of per-beat values by bar position (b + offset) mod m, NaNs skipped. */
+function classMeans(v: Float64Array, offset: number, m: number): number[] {
+  const s = new Array<number>(m).fill(0), n = new Array<number>(m).fill(0);
+  for (let b = 0; b < v.length; b++) {
+    if (!Number.isFinite(v[b])) continue;
+    const j = (((b + offset) % m) + m) % m;
+    s[j] += v[b];
+    n[j]++;
+  }
+  return s.map((x, j) => (n[j] ? x / n[j] : 0));
+}
+
+/**
+ * Downbeat evidence, fitted on GTZAN dev: a conditional logit over the 4 bar positions (soft
+ * targets = each position's downbeat F-measure, L2 1, Newton) on features picked greedily by
+ * 5-fold CV from ~100 candidates (onset bands, chroma/bass novelty at 1/2/4-beat scales, each at
+ * the position itself, the beats around it, or summed with the position half a bar away). Each
+ * feature is a per-beat value averaged by bar position, centred over the positions and divided by
+ * its standard error (beat-level std / sqrt(beats per position)): a cue counts by how consistent
+ * it is, not by its level. tanh(t/3) then keeps one very consistent cue from outvoting all others
+ * (no squashing: CV .52; t/1 .570, t/2 .585, t/3 .586, measured on these 5 features).
+ * With 3 beats per bar the same weights apply, without the (4/4-only) backbeat term.
+ * Dev downbeat F-measure .373 -> .577 (4/4 only) overall, .445 -> .694 on clips whose tempo is right
+ * (on the baseline's beats). On this pipeline's beats it is worth .457 -> .669 (the old kick +
+ * spectral-change rule vs this, meter included); refitting the weights on these beats moved each
+ * by < 0.2 and the in-sample score by .002 (CV .646), so the fit is kept.
+ *   chord        log-chroma novelty, 2-beat windows, at the position (chords change on 1, also 3)
+ *   chordBefore  the same at the beat before (changes anticipated by an 8th land in beat 4)
+ *   kick         40–150 Hz linear flux at the position (kick drum on 1, often 3)
+ *   bassNext     bass-chroma novelty, 1-beat windows, at the beat after (a bass move on beat 2
+ *                means the beat before it is not beat 1; bass notes start on 1 and are held)
+ *   bassNext2    the same with 2-beat windows (adds CV .585 -> .597)
+ *   fullPair     full-band onset strength at the position plus half a bar later, counted
+ *                against it (backbeat: the snare on 2 and 4 is the loudest broadband hit)
+ */
+const DB_W = { chord: 2.35, chordBefore: 0.55, kick: 1.43, bassNext: -0.8, bassNext2: -0.59, fullPair: -0.67 };
+const DB_TANH = 3;
+/**
+ * Mean tripleVsDuple (over kick, kick/snare, 1-beat chord change and bass change) above which the
+ * bar has 3 beats. GTZAN dev: 18 of 470 annotated bars are in 3; at 0.3, 18 clips flagged, 12 of
+ * them in 3 (and the 4/4 ones mostly had no usable downbeat anyway). DownF .577 -> .590, flat for
+ * thresholds 0.2–0.4 (.590), .588 at 0.5 (on this pipeline's beats: .656 -> .669).
+ */
+const METER_TRIPLE_MIN = 0.3;
+/**
+ * Fewest beats for a 3/4 call: with 8 beats r(8) has no pairs and r(6) two, so the statistic is
+ * noise. Every 4th dev clip (250, 15 annotated in 3) cut to its first 6 / 10 / 30 s: 3/4 calls
+ * (correct) without this 24 (7) / 21 (9) / 14 (11), with it 0 / 5 (2) / 14 (11).
+ * 24 beats = 6 bars of 4, about 10 s at 140 BPM. Dev DownF unchanged.
+ */
+const METER_MIN_BEATS = 24;
+/** Chroma peakiness (see chromaPeakiness) below which / from which harmonic evidence is ignored / fully used. */
+const CHROMA_PEAK_NONE = 1.3;
+const CHROMA_PEAK_FULL = 1.5;
+
+/** Mean over beats of 12 * max / sum of the 12-d profile (1 = flat, 12 = a single pitch class). */
+function chromaPeakiness(v: Float64Array, nBeats: number): number {
+  let t = 0, n = 0;
+  for (let b = 0; b < nBeats; b++) {
+    let mx = 0, sm = 0;
+    for (let p = 0; p < 12; p++) { mx = Math.max(mx, v[b * 12 + p]); sm += v[b * 12 + p]; }
+    if (sm > 0) { t += (12 * mx) / sm; n++; }
+  }
+  return n ? t / n : 0;
+}
+
+/** Downbeat class (bar position relative to phaseFrames) and meter. */
+function downbeat(x: Float32Array, rate: number, env: Envelopes, phaseFrames: number, period: number, diag?: TempoDiagnostics): { j: number; beatsPerBar: number } {
+  const nFrames = env.full.length;
+  let first = phaseFrames;
+  while (first - period >= 0) first -= period;
+  const nBeats = Math.max(0, Math.floor((nFrames - first) / period));
+  const off = Math.round((first - phaseFrames) / period);
+  if (nBeats < 2 * BEATS_PER_BAR) return { j: 0, beatsPerBar: BEATS_PER_BAR };
+  const bc = beatChroma(x, rate, first, period, nBeats);
+  // Harmonic evidence only counts for pitched material. Mean per-beat chroma peakiness
+  // (12 * max / sum): white noise + clicks (the synthetic tests) 1.21–1.25, GTZAN dev min 1.41,
+  // 1st percentile 1.58. Below ~1.3 the chroma novelty is random and outvoted a clear kick on 1.
+  const tonalGate = Math.min(1, Math.max(0, (chromaPeakiness(bc.chroma, nBeats) - CHROMA_PEAK_NONE) / (CHROMA_PEAK_FULL - CHROMA_PEAK_NONE)));
+  const lc = logChroma(bc.chroma, nBeats);
+  const chord = profileNovelty(lc, nBeats, 2);
+  const kick = beatPeaks(env.linLow, first, period, nBeats);
+  const bass1 = profileNovelty(bc.bass, nBeats, 1);
+  const bass2 = profileNovelty(bc.bass, nBeats, 2);
+  const full = beatPeaks(env.full, first, period, nBeats);
+
+  if (diag && diag.dump) {
+    // Tuning only: per-beat features by 4/4 bar position, input of the DB_W fit.
+    const dump: Record<string, Float64Array> = { lc2: chord, kick, bs1: bass1, bs2: bass2, full };
+    for (const [k, v] of Object.entries(dump)) {
+      classMeans(v, off, BEATS_PER_BAR).forEach((y, j) => (diag[`d_${k}_${j}`] = y));
+      let n = 0, s1 = 0, s2 = 0;
+      for (const y of v) if (Number.isFinite(y)) { n++; s1 += y; s2 += y * y; }
+      diag[`s_${k}`] = n > 1 ? Math.sqrt(Math.max(0, s2 / n - (s1 / n) ** 2)) : 0;
+      diag[`n_${k}`] = n;
+    }
+  }
+
+  let m = BEATS_PER_BAR;
+  {
+    const ts = [kick, beatPeaks(env.lin, first, period, nBeats), profileNovelty(lc, nBeats, 1), bass1].map((v) => tripleVsDuple(v));
+    const t = ts.reduce((a, b) => a + b, 0) / ts.length;
+    if (diag) diag.meterTriple = t;
+    if (t > METER_TRIPLE_MIN && nBeats >= METER_MIN_BEATS) m = 3;
+  }
+
+  const score = new Array<number>(m).fill(0);
+  // Adds w * tanh(t / DB_TANH) to each position, t from the beat `shift` beats after it.
+  const evidence = (v: Float64Array, shift: number, w: number) => {
+    const means = classMeans(v, off - shift, m);
+    let n = 0, s1 = 0, s2 = 0;
+    for (const y of v) if (Number.isFinite(y)) { n++; s1 += y; s2 += y * y; }
+    const se = n > 1 ? Math.sqrt(Math.max(0, s2 / n - (s1 / n) ** 2) / Math.max(1, n / m)) : 0;
+    if (!(se > 1e-12)) return;
+    const mu = means.reduce((a, b) => a + b, 0) / m;
+    for (let j = 0; j < m; j++) score[j] += w * Math.tanh((means[j] - mu) / se / DB_TANH);
+  };
+  evidence(chord, 0, DB_W.chord * tonalGate);
+  evidence(chord, m - 1, DB_W.chordBefore * tonalGate);
+  evidence(kick, 0, DB_W.kick);
+  evidence(bass1, 1, DB_W.bassNext);
+  evidence(bass2, 1, DB_W.bassNext2);
+  if (m === 4) {
+    evidence(full, 0, DB_W.fullPair);
+    evidence(full, 2, DB_W.fullPair);
+  }
+  let j = 0;
+  for (let k = 1; k < m; k++) if (score[k] > score[j] + 1e-12) j = k;
+  return { j, beatsPerBar: m };
+}
+
+/**
+ * How much more a per-beat series repeats every 3 (and 6) beats than every 4 (and 8): the sum
+ * of its normalised autocorrelations r3 + r6 - r4 - r8.
+ */
+function tripleVsDuple(v: Float64Array): number {
+  let n = 0, s1 = 0, s2 = 0;
+  for (const y of v) if (Number.isFinite(y)) { n++; s1 += y; s2 += y * y; }
+  if (n < 2) return 0;
+  const mu = s1 / n, sd = Math.sqrt(Math.max(0, s2 / n - mu * mu));
+  if (!(sd > 1e-12)) return 0;
+  const r = (lag: number) => {
+    let a = 0, c = 0;
+    for (let b = 0; b + lag < v.length; b++) if (Number.isFinite(v[b]) && Number.isFinite(v[b + lag])) { a += (v[b] - mu) * (v[b + lag] - mu); c++; }
+    return c ? a / c / (sd * sd) : 0;
+  };
+  return r(3) + r(6) - r(4) - r(8);
+}
+
+/** Per-beat 12-d profiles, each scaled to its maximum and log-compressed (log(1 + 20 v/max)). */
+function logChroma(v: Float64Array, nBeats: number): Float64Array {
+  const o = new Float64Array(v.length);
+  for (let b = 0; b < nBeats; b++) {
+    let mx = 0;
+    for (let p = 0; p < 12; p++) mx = Math.max(mx, v[b * 12 + p]);
+    for (let p = 0; p < 12; p++) o[b * 12 + p] = mx > 0 ? Math.log(1 + (20 * v[b * 12 + p]) / mx) : 0;
+  }
+  return o;
 }
 
 /**
@@ -370,20 +841,133 @@ export type TempoDiagnostics = Record<string, number>;
  * sines 0–1.4, three-tone drone 13.5, white noise 13.8; the fixture song 50, drum grooves 75–250.
  */
 const TRANSIENT_FLOOR = 18;
+/**
+ * Below TRANSIENT_FLOOR, audio still counts as music when its transient strength reaches this
+ * (sines/tones: 0–1.4; the softest GTZAN classical clip: 7.4)…
+ */
+const SOFT_TRANSIENT_FLOOR = 5;
+/**
+ * …and its 40 Hz – 1 kHz linear flux keeps at least this fraction of its standard deviation after
+ * a ±8-frame (±93 ms) Hann smoothing (smoothRetention). Measured over 48 white/pink/brown noise
+ * and steady drone signals (10/30 s, two levels): at most 0.248; the 50 dev classical clips:
+ * >= 0.361 (the 19 that fall below TRANSIENT_FLOOR: 0.36–0.6). Set near their geometric mean.
+ * Drones and pads whose partials beat slowly (detuned unisons, 0.3–3 Hz) are NOT told apart by
+ * this (0.3–0.92 at 16–96 kHz), hence the spectral-change test below.
+ */
+const SMOOTHNESS_MIN = 0.3;
+/**
+ * …and its spectrum changes: the mean cosine distance between the per-bin maxima (40 Hz – 1 kHz)
+ * of consecutive 4 s blocks (Envelopes.spectralChange) is at least this. Beating drones and
+ * detuned pads, alone or over pink noise, and white/pink noise: 0.000–0.011 (20
+ * beatless signals x 16/22.05/44.1/48/96 kHz x 10/30/120 s). The 19 dev clips the soft path
+ * admits: 0.079–0.28 (all 498 dev clips 0.004–0.48: hip-hop loops are as static as a drone, so the
+ * test only applies to the soft path). Set near the geometric mean of 0.011 and 0.079.
+ */
+const SOFT_CHANGE_MIN = 0.03;
+/**
+ * …and its spectrum is broad: on average at least this fraction of the 40 Hz – 1 kHz bins comes
+ * within 20 dB of the loudest in a 4 s block (Envelopes.spectralBreadth). A lone tone moving in
+ * pitch (sine sweeps over 30–120 s: change 0.26–0.69, like music) fills 0.18–0.31; the 19 soft dev
+ * clips 0.57–0.97 (all dev clips >= 0.22). Set near the geometric mean of 0.31 and 0.57.
+ * The soft path (smoothness, change, breadth) is worth dev Acc1 .769 -> .783 and Acc2 .920 -> .938
+ * (19 -> 0 nulls), but on the held-out split only 3 of the 18 clips it admits get the tempo right,
+ * so these grids carry a "Low" confidence (<= 0.07, see onsetFactor).
+ */
+const SOFT_BREADTH_MIN = 0.42;
 /** Transient strength at and above which the confidence is not reduced. */
 const TRANSIENT_FULL = 40;
-/** Weak/strong mid-band (kick+snare) ratio between alternate beats below which the tempo is halved. */
-const HALF_RATIO = 0.3;
-/** Strong beats count as alternating kick/snare when their 40 Hz–1 kHz energies are within this ratio… */
-const ALT_LIN_MIN = 0.3;
-/** …while their < 150 Hz (kick) energies differ by more than this ratio. */
-const ALT_LOW_MAX = 0.5;
 
+/**
+ * Beat-tracker tightness: weight of the squared log interval ratio against onset strength (in
+ * standard deviations). Dev BeatF for 300/600/1000/2000/10000: .789/.791/.794/.791/.767 (on
+ * the full-band envelope alone, 100/300/1000/3000/10000: .726/.746/.751/.757/.739). Loose
+ * tracking chases fills and swung 8th notes; very tight is the plain constant-grid fold again.
+ * Re-checked in this pipeline: 500/1000/2000 give BeatF .835/.839/.838.
+ */
+const DP_TIGHTNESS = 1000;
+/** Half-width (frames) of the triangular smoother on the tracking envelope (±23 ms), so the
+ * tracker gains little by bending an interval to catch a noise peak. Dev BeatF for 0/2/3/4:
+ * .783/.788/.788/.787 (tightness 3000). */
+const DP_SMOOTH = 2;
+/** Largest relative tempo change the grid fit may make; further means the tracker lost the
+ * beat. 0.01/0.02/0.04/unlimited: .785/.793/.795/.795 dev BeatF. */
+const FIT_MAX_CHANGE = 0.04;
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const ratio = (a: number, b: number) => (Math.max(a, b) > 0 ? Math.min(a, b) / Math.max(a, b) : 1);
+
+/**
+ * Tempo salience of e[a, b) for each BPM: autocorrelation comb (lags p, 2p, 3p, 4p: peaks at the
+ * tempo and its sub-multiples) times the Fourier tempogram summed over harmonics 1–4 with 1/h
+ * weights (peaks at the tempo and its multiples). Measured dev Acc2 with 1/2/3/4 Fourier
+ * harmonics: .904/.932/.924/.930; 2/3/4/6 comb lags: .926/.930/.930/.928; flat weights .928.
+ */
+function tempogramSalience(e: Float32Array, a: number, b: number, frameRate: number, bpms: Float64Array, mag: Float64Array, nf: number, out: Float64Array): void {
+  const n = b - a;
+  const seg = e.subarray(a, b);
+  const ac = autocorr(seg, Math.min(Math.ceil(((frameRate * 60) / bpms[0]) * 4) + 2, n - 2));
+  // Max over ±1 lag (tolerates a frame of jitter, as in the global comb), precomputed once.
+  const acM = new Float64Array(ac.length);
+  for (let l = 0; l < ac.length; l++) acM[l] = Math.max(ac[l], l > 0 ? ac[l - 1] : -Infinity, l + 1 < ac.length ? ac[l + 1] : -Infinity);
+  const binPerBpm = nf / 60 / frameRate;
+  for (let i = 0; i < bpms.length; i++) {
+    const p = (frameRate * 60) / bpms[i];
+    const A = interp(acM, p) + interp(acM, 2 * p) + interp(acM, 3 * p) + interp(acM, 4 * p);
+    const f = bpms[i] * binPerBpm;
+    const F = interp(mag, f) + interp(mag, 2 * f) / 2 + interp(mag, 3 * f) / 3 + interp(mag, 4 * f) / 4;
+    out[i] = Math.max(A, 0) * F;
+  }
+}
+
+/**
+ * |DFT| (bins 0..nf/2) of the mean-removed windows e[a, a + len) for each start, two real windows
+ * per complex FFT.
+ */
+function windowSpectra(e: Float32Array, starts: number[], len: number, nf: number): Float64Array[] {
+  const fft = fftOfSize(nf);
+  const re = new Float64Array(nf), im = new Float64Array(nf);
+  const out: Float64Array[] = [];
+  const load = (buf: Float64Array, a: number) => {
+    buf.fill(0);
+    let m = 0;
+    for (let i = 0; i < len; i++) m += e[a + i];
+    m /= len;
+    for (let i = 0; i < len; i++) buf[i] = e[a + i] - m;
+  };
+  for (let w = 0; w < starts.length; w += 2) {
+    load(re, starts[w]);
+    if (w + 1 < starts.length) load(im, starts[w + 1]);
+    else im.fill(0);
+    fft.transform(re, im);
+    const m1 = new Float64Array(nf / 2 + 1), m2 = new Float64Array(nf / 2 + 1);
+    for (let k = 0; k <= nf / 2; k++) {
+      const nk = (nf - k) & (nf - 1);
+      const ar = re[k] + re[nk], ai = im[k] - im[nk];
+      const br = im[k] + im[nk], bi = re[k] - re[nk];
+      m1[k] = 0.5 * Math.sqrt(ar * ar + ai * ai);
+      m2[k] = 0.5 * Math.sqrt(br * br + bi * bi);
+    }
+    out.push(m1);
+    if (w + 1 < starts.length) out.push(m2);
+  }
+  return out;
+}
+
+const fftCache = new Map<number, FFT>();
+function fftOfSize(n: number): FFT {
+  let f = fftCache.get(n);
+  if (!f) {
+    f = new FFT(n);
+    fftCache.set(n, f);
+  }
+  return f;
+}
 
 /** detectTempo on a mono signal already at the detector's rate (see downmixForTempo). */
 export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagnostics): BeatGrid | null {
-  if (!(rate > 0) || x.length < rate * 3) return null; // need a few beats at least
+  // Need a few beats at least. floor(): downmixForTempo floors the length, so exactly 3 s of audio
+  // arrives a fraction of a sample short of rate * 3.
+  if (!(rate > 0) || x.length < Math.floor(rate * 3)) return null;
   let peak = 0;
   for (let i = 0; i < x.length; i++) {
     const a = Math.abs(x[i]);
@@ -391,7 +975,8 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   }
   if (!(peak > 1e-4)) return null; // silence (or NaN input)
 
-  const { full, mid, low, lin, linLow, tonal, tonalDims, frameRate } = onsetEnvelopes(x, rate);
+  const env = onsetEnvelopes(x, rate);
+  const { full, tempo, low, lin, linLow, frameRate } = env;
   let total = 0;
   for (let i = 0; i < full.length; i++) total += full[i];
   if (!(total > 1e-6) || !Number.isFinite(total)) return null;
@@ -399,22 +984,85 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   // nearly level-independent; music with any percussion or note attacks reaches several times the
   // values that steady tones, drones or noise produce from their random/periodic ripple.
   const transient = percentile(full, 0.99);
-  if (diag) diag.transient = transient;
-  if (!(transient >= TRANSIENT_FLOOR)) return null;
+  if (diag) Object.assign(diag, { transient, spectralChange: env.spectralChange, spectralBreadth: env.spectralBreadth });
+  if (!(transient >= SOFT_TRANSIENT_FLOOR)) return null;
+  if (!(transient >= TRANSIENT_FLOOR)) {
+    // Soft music (mostly classical: bowed/legato onsets) reaches only 7–18 here, as do white/pink/
+    // brown noise (10–15) and beating drones (13.5). What separates them is the time structure of
+    // the flux: noise and drone ripple are frame-to-frame jitter that a ~0.2 s smoothing removes,
+    // while note onsets rise and decay over several frames and survive it. The 40 Hz – 1 kHz
+    // linear flux separates them best (of full/SuperFlux/linear flux and ±2/4/8-frame windows).
+    const sm = smoothRetention(lin, Math.round(frameRate * 0.5), 8);
+    if (diag) diag.smoothness = sm;
+    if (!(sm >= SMOOTHNESS_MIN)) return null;
+    // Beating drones and detuned pads pass the smoothness test (slow amplitude beating between
+    // near-unison partials survives the smoothing: 0.3-0.86), but their spectrum never changes:
+    // the per-bin maximum over 4 s is the same block after block. Notes of real music change.
+    // A lone tone (a sine sweep) changes too, but fills only a few bins of the spectrum.
+    if (!(env.spectralChange >= SOFT_CHANGE_MIN && env.spectralBreadth >= SOFT_BREADTH_MIN)) return null;
+  }
 
-  // --- coarse tempo: comb over autocorrelation harmonics, with prior ---
+  // --- coarse tempo, step 1: tempo family from the windowed ACF x Fourier tempogram ---
+  // The autocorrelation comb alone confuses related tempi (3:2, 4:3, 2:1) when off-beats are
+  // busy; multiplying it with the Fourier tempogram (peaks at T, 2T, 3T…, where the ACF comb
+  // peaks at T, T/2, T/3…) leaves T as the one peak both agree on. Salience vectors of 8 s windows
+  // (4 s hop), each normalised to its maximum, are averaged so that every part of the song counts
+  // and sections or slow drift do not smear one global peak. Dev Acc2: comb only .914, global
+  // product .922–.930, windowed .930 (6 s .928, 12 s .930; equal on 30 s clips, meant for songs).
+  const nb = Math.round((MAX_BPM - MIN_BPM) / BPM_STEP) + 1;
+  const bpms = new Float64Array(nb);
+  for (let i = 0; i < nb; i++) bpms[i] = MIN_BPM + BPM_STEP * i;
+  const pri = bpms.map(prior);
+  const famScore = new Float64Array(nb), winScore = new Float64Array(nb);
+  const nT = tempo.length, winLen = Math.round(frameRate * TEMPO_WINDOW_SEC);
+  const starts: number[] = [];
+  if (nT < 1.5 * winLen) starts.push(0);
+  else for (let a = 0; a + winLen <= nT; a += Math.round(winLen / 2)) starts.push(a);
+  // Three onset views vote with equal weight: the full-band flux, the kick/snare/bass linear flux
+  // and the < 150 Hz log flux. Blues/jazz with a busy top but a steady bass or kick gain the most.
+  // Dev Acc2: full only .930, + linear .936, + linear + low .938 (5 clips gained, 1 lost).
+  const segLen = starts.length === 1 ? nT : winLen;
+  // |DFT| zero-padded to bins of <= 2 BPM (an 8 s window resolves ~7.5 BPM).
+  let nf = 1;
+  while (nf < Math.max(2 * segLen, frameRate * 30)) nf <<= 1;
+  for (const env of [tempo, lin, low]) {
+    const spectra = windowSpectra(env, starts, segLen, nf);
+    for (let w = 0; w < starts.length; w++) {
+      tempogramSalience(env, starts[w], starts[w] + segLen, frameRate, bpms, spectra[w], nf, winScore);
+      let mx = 0;
+      for (let i = 0; i < nb; i++) mx = Math.max(mx, winScore[i] * pri[i]);
+      if (mx > 0) for (let i = 0; i < nb; i++) famScore[i] += (winScore[i] * pri[i]) / mx;
+    }
+  }
+  let fi = 0;
+  for (let i = 1; i < nb; i++) if (famScore[i] > famScore[fi]) fi = i;
+
+  // --- step 2: octave within the family from the global autocorrelation comb with the prior
+  // (the product above has no reliable octave bias of its own: used directly, dev Acc1 fell from
+  // .721 to .665 while Acc2 rose). Its best/mean ratio also feeds the confidence. Kept even with
+  // the octave logit below, which only looks one octave either way: handing the logit the family
+  // peak directly costs .783 -> .775 dev Acc1. Family + this step together vs the baseline's
+  // single comb on `full`: dev Acc1 .769 -> .783, Acc2 .914 -> .938. ---
   const HARM = 4;
-  const maxPeriod = (frameRate * 60) / MIN_BPM;
-  const ac = autocorr(full, Math.ceil(maxPeriod * HARM) + 1);
-  let bestBpm = PRIOR_CENTER, bestScore = -Infinity, sumScore = 0, nScore = 0;
-  for (let bpm = MIN_BPM; bpm <= MAX_BPM; bpm += 0.25) {
-    const p = (frameRate * 60) / bpm;
+  const ac = autocorr(tempo, Math.ceil(((frameRate * 60) / MIN_BPM) * HARM) + 1);
+  const comb = new Float64Array(nb);
+  let bestScore = -Infinity, sumScore = 0;
+  for (let i = 0; i < nb; i++) {
+    const p = (frameRate * 60) / bpms[i];
     let c = 0;
     for (let k = 1; k <= HARM; k++) c += Math.max(interp(ac, k * p - 1), interp(ac, k * p), interp(ac, k * p + 1));
-    const s = c * prior(bpm);
-    sumScore += s;
-    nScore++;
-    if (s > bestScore) { bestScore = s; bestBpm = bpm; }
+    comb[i] = c * pri[i];
+    sumScore += comb[i];
+    if (comb[i] > bestScore) bestScore = comb[i];
+  }
+  const nScore = nb;
+  let bestBpm = bpms[fi], octScore = -Infinity;
+  for (const m of [0.5, 1, 2]) {
+    const t = bpms[fi] * m;
+    if (t < MIN_BPM || t > MAX_BPM) continue;
+    // the comb's local maximum within ±2% of that octave
+    const lo = Math.max(0, Math.ceil((t * 0.98 - MIN_BPM) / BPM_STEP)), hi = Math.min(nb - 1, Math.floor((t * 1.02 - MIN_BPM) / BPM_STEP));
+    for (let i = lo; i <= hi; i++) if (comb[i] > octScore) { octScore = comb[i]; bestBpm = bpms[i]; }
   }
 
   const hist = new Float64Array(FOLD_BINS);
@@ -423,7 +1071,7 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
     let bb = center, bv = -Infinity;
     const scan = (lo: number, hi: number, step: number) => {
       const from = bb;
-      for (let bpm = Math.max(MIN_BPM * 0.97, from + lo); bpm <= Math.min(MAX_BPM * 1.03, from + hi) + 1e-9; bpm += step) {
+      for (let bpm = Math.max(OUT_MIN, from + lo); bpm <= Math.min(OUT_MAX, from + hi) + 1e-9; bpm += step) {
         fold(full, (frameRate * 60) / bpm, hist);
         const v = peakOf(hist).value;
         if (v > bv) { bv = v; bb = bpm; }
@@ -445,104 +1093,171 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
     if (alt.peak > best.peak * 1.25) best = alt;
   }
 
-  // Octave ambiguity (0 = clear, 1 = the other octave is about as likely); lowers the confidence.
-  let octaveDoubt = 0;
-
-  // --- octave check: off-beats (below 1.5 kHz, so hi-hats barely count) about as strong as
-  // the beats => the tempo is twice as fast (e.g. 174 BPM drum & bass rather than 87).
-  const midEnergy = mid.reduce((a, b) => a + b, 0);
-  const lowEnergy = low.reduce((a, b) => a + b, 0);
+  // --- tempo octave (metrical level): of t/2, t and 2t (within OUT_MIN..OUT_MAX), pick the level a
+  // listener taps. The comb + prior above gets the family right on 90% of GTZAN but the octave on
+  // only 72%; hand rules (double when off-beats are strong, halve on a half-tempo backbeat) gained
+  // nothing net there, so the evidence is weighed jointly instead (see OCTAVE_W).
   const linEnergy = lin.reduce((a, b) => a + b, 0);
   const linLowEnergy = linLow.reduce((a, b) => a + b, 0);
-  const octaveEnv = linEnergy > 0 ? lin : midEnergy > 0.05 * total ? mid : full;
-  let doubled = false;
-  if (best.bpm * 2 <= MAX_BPM) {
-    // Kick/snare energy on the beats vs on the off-beats (beat phase from the full-band fold).
-    const p = (frameRate * 60) / best.bpm;
-    fold(full, p, hist);
-    const ph = refinedPhase(hist, peakOf(hist).bin) * p;
-    const r = ratio(sumAtBeats(octaveEnv, ph, p, 1, 0), sumAtBeats(octaveEnv, ph + p / 2, p, 1, 0));
-    if (diag) diag.doubleRatio = r;
-    if (r > 0.8) {
-      best = refine(best.bpm * 2);
-      doubled = true;
-    } else if (r > 0.55) octaveDoubt = Math.max(octaveDoubt, (r - 0.55) / 0.25);
-  }
-
-  // --- half-tempo check: with busy 8th-note hats, slow songs (70–90 BPM) score best at twice
-  // their tempo. At the true tempo the kick and snare (below 1.5 kHz) land on every beat; at
-  // twice the tempo they land on alternate beats only, with nothing but hats in between.
-  if (!doubled && best.bpm > 110 && best.bpm / 2 >= MIN_BPM && linEnergy > 0) {
-    const p = (frameRate * 60) / best.bpm;
-    fold(full, p, hist);
-    const ph = refinedPhase(hist, peakOf(hist).bin) * p;
-    const a = sumAtBeats(lin, ph, p, 2, 0), b = sumAtBeats(lin, ph, p, 2, 1);
-    const r = ratio(a, b);
-    // Kick/snare only on alternate beats is not enough on its own: a kick on every bar with
-    // quarter-note clicks/hats looks the same. Halve only when the strong beats themselves
-    // alternate between two kinds of hit (kick, then snare: a backbeat at half the tempo), i.e.
-    // their low band (< 150 Hz) differs a lot while their overall kick/snare energy does not.
+  const lowEnergy = low.reduce((a, b) => a + b, 0);
+  const kickSnare = linEnergy > 0 ? lin : full;
+  const kickEnv = linLowEnergy > 0 ? linLow : kickSnare;
+  const combAt = (a: Float64Array, bpm: number) => {
+    const p = (frameRate * 60) / bpm;
+    let c = 0;
+    for (let k = 1; k <= HARM; k++) c += Math.max(interp(a, k * p - 1), interp(a, k * p), interp(a, k * p + 1));
+    return c;
+  };
+  // Kick/snare only on alternate beats of T, and those strong beats alternate between a kick and a
+  // snare (similar 40 Hz–1 kHz energy, different < 150 Hz energy): T is twice a backbeat tempo.
+  const backbeatAtHalf = (ks: Float32Array, ke: Float32Array, ph: number, p: number) => {
+    const a = sumAtBeats(ks, ph, p, 2, 0), b = sumAtBeats(ks, ph, p, 2, 1);
     const strong = a >= b ? 0 : 1;
-    let alternating = 0;
-    if (linLowEnergy > 0) {
-      for (const m of [4, 8]) {
-        const lr = ratio(sumAtBeats(lin, ph, p, m, strong), sumAtBeats(lin, ph, p, m, strong + m / 2));
-        const kr = ratio(sumAtBeats(linLow, ph, p, m, strong), sumAtBeats(linLow, ph, p, m, strong + m / 2));
-        if (diag) Object.assign(diag, { [`lr${m}`]: lr, [`kr${m}`]: kr });
-        if (lr > ALT_LIN_MIN && kr < ALT_LOW_MAX) alternating = Math.max(alternating, 1);
-      }
+    let alt = 0;
+    for (const m of [4, 8]) {
+      const lr = ratio(sumAtBeats(ks, ph, p, m, strong), sumAtBeats(ks, ph, p, m, strong + m / 2));
+      const kr = ratio(sumAtBeats(ke, ph, p, m, strong), sumAtBeats(ke, ph, p, m, strong + m / 2));
+      alt = Math.max(alt, lr * (1 - kr));
     }
-    if (diag) diag.halfRatio = r;
-    if (r < HALF_RATIO && alternating) {
-      const half = refine(best.bpm / 2);
-      if (Math.abs(half.bpm * 2 - best.bpm) < 0.02 * best.bpm) best = half;
-      octaveDoubt = Math.max(octaveDoubt, r / HALF_RATIO - 0.5);
-    } else if (r < HALF_RATIO) octaveDoubt = Math.max(octaveDoubt, 0.3);
-    else if (r < 2 * HALF_RATIO) octaveDoubt = Math.max(octaveDoubt, 1 - (r - HALF_RATIO) / HALF_RATIO);
+    return (1 - ratio(a, b)) * alt;
+  };
+  // The features are measured on a constant grid (phase from a fold), so over a long song with a
+  // drifting or wobbling tempo the grid slides off the beats and every on/off ratio tends to 1
+  // (synthetic 180 s backbeat at 120 BPM ±2%: 240 BPM). Songs longer than OCT_WHOLE_MAX_SEC are
+  // therefore measured in OCT_WINDOW_SEC windows (half overlapping), each with its own phase, and
+  // the features averaged; shorter audio (all of GTZAN, where the weights were fitted) is one window.
+  const nE = full.length;
+  const octWin = Math.round(frameRate * OCT_WINDOW_SEC);
+  const octStarts: number[] = [];
+  if (nE <= frameRate * OCT_WHOLE_MAX_SEC) octStarts.push(0);
+  else for (let a = 0; a + octWin <= nE; a += Math.round(octWin / 2)) octStarts.push(a);
+  const octLen = octStarts.length === 1 ? nE : octWin;
+  // The comb feature uses the full-band (fixed-gain) envelope the weights were fitted on. Measured:
+  // refitted on the `tempo` envelope's comb it reaches 3 more dev clips (CV 389.5 vs 386.75 of
+  // 498) but fails the drum & bass 174 unit test (the 87/174 margin is thin either way).
+  const acLags = Math.min(Math.ceil(((frameRate * 60) / OUT_MIN) * HARM) + 1, octLen - 2); // down to OUT_MIN
+  const acFull = new Float64Array(acLags + 2);
+  for (const a of octStarts) {
+    const w = autocorr(full.subarray(a, a + octLen), acLags);
+    for (let l = 0; l < acFull.length; l++) acFull[l] += w[l] / octStarts.length;
   }
+  const octaveFeatures = (T: number): number[] => {
+    const p = (frameRate * 60) / T;
+    const lp = Math.log2(T / OCTAVE_PRIOR_BPM);
+    const f = [-0.5 * lp * lp, Math.log(combAt(acFull, T) + 1e-12), 0, 0, 0, 0, 0, 0];
+    for (const a of octStarts) {
+      const fu = full.subarray(a, a + octLen), ke = kickEnv.subarray(a, a + octLen), ks = kickSnare.subarray(a, a + octLen);
+      fold(fu, p, hist);
+      const ph = refinedPhase(hist, peakOf(hist).bin) * p;
+      const onFull = sumAtBeats(fu, ph, p, 1, 0);
+      // Off-beat onsets half a beat after the beat, or two thirds of a beat after it (swung 8ths);
+      // with only the half-beat position, swing at the tapped tempo looked like a beat with no
+      // subdivision and lost to half tempo.
+      const offFull = Math.max(ratio(onFull, sumAtBeats(fu, ph + p / 2, p, 1, 0)), ratio(onFull, sumAtBeats(fu, ph + (2 * p) / 3, p, 1, 0)));
+      const kickAlt = ratio(sumAtBeats(ke, ph, p, 2, 0), sumAtBeats(ke, ph, p, 2, 1));
+      const ksOff = ratio(sumAtBeats(ks, ph, p, 1, 0), sumAtBeats(ks, ph + p / 2, p, 1, 0));
+      const kickOff = ratio(sumAtBeats(ke, ph, p, 1, 0), sumAtBeats(ke, ph + p / 2, p, 1, 0));
+      const w = [
+        kickAlt,
+        offFull,
+        Math.max(0, offFull - OFFBEAT_KNEE) / (1 - OFFBEAT_KNEE),
+        ksOff,
+        backbeatAtHalf(ks, ke, ph, p),
+        // Kick pulse: kicks alike on every beat (four on the floor), the kick band nearly silent
+        // half a beat later and the kick/snare band quieter there too (rock read at half tempo
+        // has its snare there instead).
+        clamp01((kickAlt - KICK_PULSE_ALT) / (1 - KICK_PULSE_ALT)) * clamp01(1 - kickOff / KICK_PULSE_OFF) * (1 - ksOff),
+      ];
+      for (let k = 0; k < w.length; k++) f[k + 2] += w[k] / octStarts.length;
+    }
+    return f;
+  };
+  const base = best.bpm;
+  const octs = [0.5, 1, 2];
+  // diag.dump = 1 (tuning only): also score out-of-range candidates and export every feature as
+  // diag.c<candidate>_f<feature>, the input of the OCTAVE_W fit.
+  const scores = octs.map((m, i) => {
+    const T = base * m;
+    const inRange = T >= OUT_MIN && T <= OUT_MAX;
+    if (!inRange && !(diag && diag.dump)) return -Infinity;
+    const f = octaveFeatures(T);
+    if (diag && diag.dump) f.forEach((v, k) => (diag[`c${i}_f${k}`] = v));
+    let s = 0;
+    for (let k = 0; k < f.length; k++) s += OCTAVE_W[k] * f[k];
+    return inRange ? s : -Infinity;
+  });
+  if (diag && diag.dump) diag.base = base;
+  let bi = 1; // base itself is always in range
+  for (let i = 0; i < octs.length; i++) if (scores[i] > scores[bi]) bi = i;
+  if (bi !== 1) best = refine(base * octs[bi]);
+  // Octave ambiguity (0 = clear, 1 = the runner-up octave is about as likely); lowers the confidence.
+  let second = -Infinity;
+  for (let i = 0; i < octs.length; i++) if (i !== bi && scores[i] > second) second = scores[i];
+  const octaveDoubt = Number.isFinite(second) ? Math.exp(second - scores[bi]) : 0;
+  if (diag) Object.assign(diag, { octave: octs[bi], octaveDoubt });
   bestBpm = best.bpm;
 
-  const period = (frameRate * 60) / bestBpm;
+  let period = (frameRate * 60) / bestBpm;
   fold(full, period, hist);
   const pk = peakOf(hist);
   let phaseFrames = refinedPhase(hist, pk.bin) * period;
 
-  // --- beat vs off-beat: the full-band peak can lock onto loud off-beat hats or skanks. The beat
-  // is where the kick and snare are (low and mid bands, each normalised by its total).
+  // --- beat phase + precise BPM: DP beat tracking, then a constant grid fitted to the beats.
+  // The fold peak above is the single phase with the most onset energy over the whole song, so
+  // a few loud sections dominate it and a slightly wrong BPM smears it; the tracked beats give
+  // every beat one vote and let the grid be the best line through them (live music drifts).
+  // Dev BeatF .735 -> .769 (full-band envelope, tightness 3000), -> .795 with the envelope below;
+  // in this pipeline (fold phase + half-beat flip instead) .774 -> .839, DownF .606 -> .669.
+  {
+    // Tracking envelope: full-band log flux plus the 40 Hz – 1 kHz linear flux (kick, snare,
+    // bass), each normalised by its total, so hats and cymbals alone can't pull the beats onto
+    // off-beats or swung 8ths (+.007 dev BeatF; lin weights 0.5/1/2/4: .789/.795/.791/.791;
+    // adding the < 150 Hz or < 1.5 kHz bands: .787/.790).
+    const n = full.length;
+    const raw = new Float32Array(n);
+    for (let i = 0; i < n; i++) raw[i] = full[i] / total + (linEnergy > 0 ? lin[i] / linEnergy : 0);
+    const env = new Float32Array(n);
+    const W = DP_SMOOTH;
+    for (let i = 0; i < n; i++) {
+      let acc = 0, wsum = 0;
+      for (let k = -W; k <= W; k++) {
+        const j = i + k;
+        if (j < 0 || j >= n) continue;
+        const w = W + 1 - Math.abs(k);
+        acc += w * raw[j];
+        wsum += w;
+      }
+      env[i] = acc / wsum;
+    }
+    const fit = fitGrid(trackBeats(env, period, DP_TIGHTNESS), period);
+    if (fit && Math.abs(fit.period / period - 1) < FIT_MAX_CHANGE) {
+      // Clamped to the reported range: the fit may move the tempo up to FIT_MAX_CHANGE past it.
+      bestBpm = Math.min(OUT_MAX, Math.max(OUT_MIN, Math.round(((frameRate * 60) / fit.period) * 100) / 100));
+      period = (frameRate * 60) / bestBpm;
+      phaseFrames = ((fit.phase % period) + period) % period;
+    }
+  }
+
+  // --- beat vs off-beat doubt: kick/snare energy (40 Hz – 1 kHz and < 150 Hz, each normalised by its
+  // total) about as strong half a beat away lowers the confidence. It no longer moves the phase:
+  // after the beat tracker, flipping when the off-beat scored 5% higher cost .025 dev BeatF
+  // (wrong on hip-hop/reggae with syncopated kicks), and a 40 Hz – 1 kHz-only rule (flip at 1.25x)
+  // changed nothing: of 335 clear dev cases only 12 sat on the off-beat, and no band separated them.
   let phaseDoubt = 0;
   if (linEnergy > 0 && lowEnergy > 0) {
     const score = (ph: number) => sumAtBeats(lin, ph, period, 1, 0) / linEnergy + sumAtBeats(low, ph, period, 1, 0) / lowEnergy;
     const on = score(phaseFrames), off = score(phaseFrames + period / 2);
     if (diag) diag.offbeatRatio = on > 0 ? off / on : 0;
-    if (off > on * 1.05) phaseFrames = (phaseFrames + period / 2) % period;
     const r = Math.max(on, off) > 0 ? Math.min(on, off) / Math.max(on, off) : 1;
     if (r > 0.8) phaseDoubt = (r - 0.8) / 0.2;
   }
 
-  // --- downbeat: most low-frequency (kick) onset energy plus most harmonic change ---
-  const dbEnv = lowEnergy > 1e-6 ? low : full;
-  const kick: number[] = [];
-  for (let j = 0; j < BEATS_PER_BAR; j++) kick.push(sumAtBeats(dbEnv, phaseFrames, period, BEATS_PER_BAR, j));
-  const { first: noveltyFirst, nov } = tonalNovelty(tonal, tonalDims, full.length, phaseFrames, period);
-  const harm = new Array<number>(BEATS_PER_BAR).fill(0);
-  const counts = new Array<number>(BEATS_PER_BAR).fill(0);
-  // Beat b of the novelty array sits at noveltyFirst + b*period; map it to its class relative to phaseFrames.
-  const offset = Math.round((noveltyFirst - phaseFrames) / period);
-  for (let b = 1; b < nov.length; b++) {
-    const j = (((b + offset) % BEATS_PER_BAR) + BEATS_PER_BAR) % BEATS_PER_BAR;
-    harm[j] += nov[b];
-    counts[j]++;
-  }
-  for (let j = 0; j < BEATS_PER_BAR; j++) harm[j] = counts[j] ? harm[j] / counts[j] : 0;
-  const kx = excess(kick), hx = excess(harm);
+  // --- downbeat and meter: weighted evidence per bar position (see downbeat) ---
+  const { j: bestJ, beatsPerBar } = downbeat(x, rate, env, phaseFrames, period, diag);
+  if (diag) diag.dbJ = bestJ;
 
-  let bestJ = 0, bestJv = -Infinity;
-  for (let j = 0; j < BEATS_PER_BAR; j++) {
-    const v = kx[j] + hx[j];
-    if (v > bestJv + 1e-12) { bestJv = v; bestJ = j; }
-  }
-
-  // --- confidence: prominence of the folded peak and of the tempogram peak ---
+  // --- confidence: prominence of the folded peak and of the comb peak. Calibration on dev: Acc1
+  // .51 / .71 / .71 / .90 for confidence < .3 / .3–.5 / .5–.7 / >= .7 (baseline .57 / .56 / .72 / .82).
   let mean = 0;
   for (let b = 0; b < FOLD_BINS; b++) mean += hist[b];
   mean /= FOLD_BINS;
@@ -551,16 +1266,17 @@ export function detectTempoMono(x: Float32Array, rate: number, diag?: TempoDiagn
   const c1 = Math.min(1, Math.max(0, (foldRatio - 1.3) / 3));
   const c2 = Math.min(1, Math.max(0, (combRatio - 1.1) / 1.5));
   // Prominence alone can't see weak onsets or octave/off-beat errors, so scale it down for those.
-  const onsetFactor = Math.min(1, (transient - TRANSIENT_FLOOR) / (TRANSIENT_FULL - TRANSIENT_FLOOR));
+  // Soft music let through by the smoothness test keeps a small, "Low" confidence rather than 0.
+  const onsetFactor = Math.max(0.1, Math.min(1, (transient - TRANSIENT_FLOOR) / (TRANSIENT_FULL - TRANSIENT_FLOOR)));
   const doubtFactor = 1 - 0.45 * Math.min(1, Math.max(0, octaveDoubt)) - 0.35 * Math.min(1, phaseDoubt);
   if (diag) Object.assign(diag, { foldRatio, combRatio, onsetFactor, octaveDoubt, phaseDoubt });
   const confidence = Math.round(Math.min(1, Math.max(0, (0.6 * c1 + 0.4 * c2) * onsetFactor * doubtFactor)) * 100) / 100;
 
   const beatSec = 60 / bestBpm;
-  const barSec = beatSec * BEATS_PER_BAR;
+  const barSec = beatSec * beatsPerBar;
   let firstBeat = (phaseFrames + bestJ * period) / frameRate + ENVELOPE_LATENCY_SEC;
   firstBeat = ((firstBeat % barSec) + barSec) % barSec;
   if (firstBeat >= barSec - 1e-9) firstBeat = 0;
   if (!Number.isFinite(firstBeat) || !Number.isFinite(bestBpm)) return null;
-  return { bpm: bestBpm, firstBeat, beatsPerBar: BEATS_PER_BAR, confidence };
+  return { bpm: bestBpm, firstBeat, beatsPerBar, confidence };
 }

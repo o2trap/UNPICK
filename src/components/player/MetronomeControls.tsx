@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Hand, Loader2, Metronome, Rot
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { fitTaps, gridFromTaps, MAX_METRONOME_BPM, MIN_METRONOME_BPM, shiftDownbeat, withBpm } from "@/lib/audio/metronome";
+import { fitTaps, gridFromTaps, MAX_METRONOME_BPM, METER_CHOICES, MIN_METRONOME_BPM, shiftDownbeat, withBeatsPerBar, withBpm } from "@/lib/audio/metronome";
 import { MANUAL_BEAT_GRID } from "@/lib/audio/tempo";
 import type { BeatGrid, TempoStatus } from "@/types/tempo";
 import { cn } from "@/lib/utils";
@@ -303,6 +303,22 @@ export function MetronomeControls({ status, grid, on, volume, onToggle, onVolume
             <span className="sm:hidden">Beat</span>
             <ChevronRight aria-hidden="true" />
           </button>
+        </div>
+
+        <div className="flex items-center gap-1" role="group" aria-label="Beats per bar">
+          {METER_CHOICES.map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={cn(smallBtn, grid?.beatsPerBar === n && "border-[#8b5cf6] text-[#c4b5fd]")}
+              disabled={!usable}
+              aria-pressed={grid?.beatsPerBar === n}
+              aria-label={`${n} beats per bar`}
+              onClick={() => grid && onGridChange(withBeatsPerBar(grid, n))}
+            >
+              {n}/4
+            </button>
+          ))}
         </div>
 
         {edited && (
