@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-05T21:19:50.776Z",
+  "date": "2026-12-06T03:19:00.454Z",
   "results": [
     {
       "name": "cross-origin isolated (multi-threaded WASM available)",
@@ -10,6 +10,36 @@
       "name": "privacy statement shown",
       "ok": true,
       "info": ""
+    },
+    {
+      "name": "PWA manifest served as JSON with display: standalone",
+      "ok": true,
+      "info": "200 application/manifest+json display=standalone"
+    },
+    {
+      "name": "page links the manifest",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "manifest icons (192 and 512 px) all load",
+      "ok": true,
+      "info": "/icons/icon-192.png 200, /icons/icon-512.png 200, /icons/icon-maskable-512.png 200, /icons/icon.svg 200"
+    },
+    {
+      "name": "/sw.js served with COOP/COEP",
+      "ok": true,
+      "info": "200 COOP=same-origin COEP=require-corp"
+    },
+    {
+      "name": "service worker registered and active (production build)",
+      "ok": true,
+      "info": "registration=true active=true"
+    },
+    {
+      "name": "page reloaded under the service worker is still cross-origin isolated",
+      "ok": true,
+      "info": "crossOriginIsolated=true controlled=true"
     },
     {
       "name": "rejects notes.txt with a friendly error",
@@ -27,6 +57,36 @@
       "info": "This file could not be decoded. It may be corrupted, DRM-protected, or use an encoding your browser doesn't support."
     },
     {
+      "name": "song-44k-stereo.wav: process button disabled until an instrument is selected",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav: instrument picker shows 4 instruments, none selected",
+      "ok": true,
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+    },
+    {
+      "name": "song-44k-stereo.wav: detected tempo 110 ± 1 BPM",
+      "ok": true,
+      "info": "110 BPM (DETECTED 110.0 BPM High confidence Metronome C 60% BPM ½× 2× Tap Downbeat Meter )"
+    },
+    {
+      "name": "metronome switch toggles on and off",
+      "ok": true,
+      "info": "initially off=true, on=true, off=true"
+    },
+    {
+      "name": "C key toggles the metronome on and off",
+      "ok": true,
+      "info": "on=true, off=true"
+    },
+    {
+      "name": "song-44k-stereo.wav: selecting drums enables the process button",
+      "ok": true,
+      "info": ""
+    },
+    {
       "name": "song-44k-stereo.wav: metadata shows 44.1 kHz / Stereo",
       "ok": true,
       "info": "FORMAT WAV · 16-bit SIZE 2.0 MB DURATION 0:12 SAMPLE RATE 44.1 kHz CHANNELS Stereo"
@@ -39,7 +99,7 @@
     {
       "name": "song-44k-stereo.wav: separation completes (Balanced)",
       "ok": true,
-      "info": "31.1 s for 12 s of audio"
+      "info": "28.6 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.wav: monitor switching enabled",
@@ -62,6 +122,71 @@
       "info": "23.01 dB (unprocessed mix: 1.21 dB)"
     },
     {
+      "name": "Include metronome switch turns on",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav: metronome export name has -click suffix",
+      "ok": true,
+      "info": "song-44k-stereo-drumless-click.wav"
+    },
+    {
+      "name": "song-44k-stereo.wav: metronome export keeps format and length",
+      "ok": true,
+      "info": "44100 Hz, 2 ch, 529200 samples, 24-bit"
+    },
+    {
+      "name": "song-44k-stereo.wav: metronome clicks present (difference signal not silent)",
+      "ok": true,
+      "info": "peak² 5.83e-1, first click at 0.011 s"
+    },
+    {
+      "name": "song-44k-stereo.wav: first click on the song's beat grid (±40 ms)",
+      "ok": true,
+      "info": "11.2 ms from nearest true beat"
+    },
+    {
+      "name": "song-44k-stereo.wav: >80% of click energy within ±40 ms of beats at 110 BPM",
+      "ok": true,
+      "info": "100.0% of energy, clicks on 22/22 predicted beats"
+    },
+    {
+      "name": "Include metronome switch turns off again",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav: drums card shows Ready after processing",
+      "ok": true,
+      "info": "Drums Kick, snare, hi-hats, cymbals and percussion Ready"
+    },
+    {
+      "name": "song-44k-stereo.wav: Drums + Bass after Drums processes only bass",
+      "ok": true,
+      "info": "Loading audio | Preparing audio | Starting AI engine"
+    },
+    {
+      "name": "song-44k-stereo.wav: player now offers \"Without drums + bass\"",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.mp3: process button disabled until an instrument is selected",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.mp3: instrument picker shows 4 instruments, none selected",
+      "ok": true,
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+    },
+    {
+      "name": "song-44k-stereo.mp3: selecting drums enables the process button",
+      "ok": true,
+      "info": ""
+    },
+    {
       "name": "song-44k-stereo.mp3: metadata shows 44.1 kHz / Stereo",
       "ok": true,
       "info": "FORMAT MP3 SIZE 282.9 KB DURATION 0:12 SAMPLE RATE 44.1 kHz CHANNELS Stereo"
@@ -69,7 +194,7 @@
     {
       "name": "song-44k-stereo.mp3: separation completes (Fast)",
       "ok": true,
-      "info": "20.0 s for 12 s of audio"
+      "info": "19.0 s for 12 s of audio"
     },
     {
       "name": "song-44k-stereo.mp3: monitor switching enabled",
@@ -92,6 +217,21 @@
       "info": "22.31 dB (unprocessed mix: n/a)"
     },
     {
+      "name": "song-48k-stereo.flac: process button disabled until an instrument is selected",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-48k-stereo.flac: instrument picker shows 4 instruments, none selected",
+      "ok": true,
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+    },
+    {
+      "name": "song-48k-stereo.flac: selecting drums enables the process button",
+      "ok": true,
+      "info": ""
+    },
+    {
       "name": "song-48k-stereo.flac: metadata shows 48 kHz / Stereo",
       "ok": true,
       "info": "FORMAT FLAC · 24-bit SIZE 2.1 MB DURATION 0:12 SAMPLE RATE 48 kHz CHANNELS Stereo"
@@ -99,7 +239,7 @@
     {
       "name": "song-48k-stereo.flac: separation completes (High Quality)",
       "ok": true,
-      "info": "57.3 s for 12 s of audio"
+      "info": "53.8 s for 12 s of audio"
     },
     {
       "name": "ETA shown during separation",
@@ -125,6 +265,21 @@
       "name": "song-48k-stereo.flac: drumless SDR vs true drum-free stem ≥ 15 dB",
       "ok": true,
       "info": "21.03 dB (unprocessed mix: n/a)"
+    },
+    {
+      "name": "song-22k-mono.wav: process button disabled until an instrument is selected",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-22k-mono.wav: instrument picker shows 4 instruments, none selected",
+      "ok": true,
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+    },
+    {
+      "name": "song-22k-mono.wav: selecting drums enables the process button",
+      "ok": true,
+      "info": ""
     },
     {
       "name": "song-22k-mono.wav: metadata shows 22.05 kHz / Mono",
@@ -157,6 +312,51 @@
       "info": "10.45 dB (unprocessed mix: 3.70 dB)"
     },
     {
+      "name": "song-44k-stereo.wav (bass only): process button disabled until an instrument is selected",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): instrument picker shows 4 instruments, none selected",
+      "ok": true,
+      "info": "Remove drums=false, Remove bass=false, Remove vocals=false, Remove other=false"
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): selecting bass enables the process button",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav: metadata shows 44.1 kHz / Stereo",
+      "ok": true,
+      "info": "FORMAT WAV · 16-bit SIZE 2.0 MB DURATION 0:12 SAMPLE RATE 44.1 kHz CHANNELS Stereo"
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): separation completes (Fast)",
+      "ok": true,
+      "info": "20.0 s for 12 s of audio"
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): monitor switching enabled",
+      "ok": true,
+      "info": ""
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): download name",
+      "ok": true,
+      "info": "song-44k-stereo-no-bass.wav"
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): export keeps sample rate, channels and length",
+      "ok": true,
+      "info": "44100 Hz, 2 ch, 529200 samples, 16-bit"
+    },
+    {
+      "name": "song-44k-stereo.wav (bass only): no-bass SDR vs true bass-free stem ≥ 12 dB",
+      "ok": true,
+      "info": "17.99 dB (unprocessed mix: 0.80 dB)"
+    },
+    {
       "name": "no request left the site's origin",
       "ok": true,
       "info": ""
@@ -167,9 +367,9 @@
       "info": ""
     },
     {
-      "name": "model parts cached in Cache Storage",
+      "name": "model parts cached in Cache Storage (drums + bass only)",
       "ok": true,
-      "info": "2 entries"
+      "info": "drums 2, bass 2, vocals 0, other 0 parts; 8 entries"
     }
   ]
 }
