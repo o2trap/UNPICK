@@ -3,10 +3,12 @@
  * Separation worker: keeps all heavy work (resampling, STFT, ONNX inference, overlap-add)
  * off the main thread. Audio arrives as transferred ArrayBuffers and never leaves the device.
  *
- * A job separates one or more instruments, one fine-tuned HTDemucs specialist each, strictly one
- * after another: the audio is resampled to 44.1 kHz once, then for every instrument its model is
- * loaded (verified, cached), run over the whole song, and released before the next one, so peak
- * memory stays at about one model.
+ * A job separates one or more instruments, strictly one model after another: the audio is
+ * resampled to 44.1 kHz once, then for every model run (planModelRuns) its model is loaded
+ * (verified, cached), run over the whole song, and released before the next one, so peak memory
+ * stays at about one model. Drums, bass, vocals and other each have a fine-tuned specialist;
+ * guitar and piano come from ONE run of the 6-source model, which yields both stems (both are
+ * delivered, so the other one is ready if it is selected later).
  *
  * iPhone/iPad Safari kills the whole tab when it goes over its memory limit (~1.5–2 GB), so on
  * iOS the worker takes the leanest path: the CPU-only ONNX Runtime bundle (the WebGPU/JSEP one
@@ -14,18 +16,18 @@
  * the model bytes are dropped as soon as the session holds them.
  */
 import type * as Ort from "onnxruntime-web";
-import { MAX_SHIFT_SEC, QUALITY_PRESETS, STEM_MODELS, type StemModelConfig } from "@/lib/separation/model-config";
+import { MAX_SHIFT_SEC, planModelRuns, QUALITY_PRESETS, STEM_MODELS, type StemModelConfig } from "@/lib/separation/model-config";
 import { loadModelBytes, ModelLoadError } from "@/lib/separation/model-loader";
 import { isModelCached } from "@/lib/storage/model-cache";
-import { countSegments, extractDrums } from "@/lib/separation/drum-extractor";
+import { countSegments, extractStems } from "@/lib/separation/drum-extractor";
 import { createSegmentRunner } from "@/lib/separation/onnx-segment";
 import { resample } from "@/lib/dsp/resample";
 import {
   formatMb,
   JobProgress,
-  MODEL_NOUN,
+  modelNoun,
   normaliseInstruments,
-  STEM_NOUN,
+  stemNoun,
   type SeparationErrorCode,
   type WorkerRequest,
   type WorkerResponse,
@@ -35,8 +37,6 @@ import type { Backend, Instrument, ProcessingProgress } from "@/types/separation
 declare const self: DedicatedWorkerGlobalScope;
 
 const ORT_BASE = "/ort/";
-/** The chunked extractor is instrument-agnostic: it returns whatever stem the model outputs. */
-const extractStem = extractDrums;
 
 /** iPhone, iPod or iPad (iPadOS reports itself as a Mac, but with a touch screen). */
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && (navigator.maxTouchPoints ?? 0) > 1);
@@ -50,10 +50,10 @@ let ortLoad: { bundle: OrtBundle; promise: Promise<typeof Ort> } | null = null;
 /**
  * The one resident model: its bytes (kept to rebuild the session on a GPU→CPU fallback; dropped
  * on iOS once a session exists, and re-read from Cache Storage if another session is needed) and
- * its session. Kept after a job so re-running the same instrument starts instantly; replaced (and
- * released first) when another instrument is needed.
+ * its session. Kept after a job so re-running the same model starts instantly; replaced (and
+ * released first) when another model is needed.
  */
-let resident: { inst: Instrument; model: StemModelConfig; bytes: Uint8Array | null; session: { s: Ort.InferenceSession; backend: Backend } | null } | null = null;
+let resident: { model: StemModelConfig; bytes: Uint8Array | null; session: { s: Ort.InferenceSession; backend: Backend } | null } | null = null;
 /** Set when WebGPU inference failed on this device; later jobs go straight to the CPU. */
 let gpuFailed = false;
 
@@ -147,7 +147,8 @@ async function getSession(ort: typeof Ort, wantGpu: boolean): Promise<{ s: Ort.I
   throw Object.assign(new Error("runtime-init"), { cause: lastErr });
 }
 
-function classify(e: unknown, inst?: Instrument): { code: SeparationErrorCode; message: string; detail?: string } {
+function classify(e: unknown, stems?: readonly Instrument[]): { code: SeparationErrorCode; message: string; detail?: string } {
+  const inst = stems?.[0];
   const detail = e instanceof Error ? `${e.message}${e.cause ? ` (${String((e.cause as Error)?.message ?? e.cause)})` : ""}` : String(e);
   if (e instanceof ModelLoadError) return { code: "model-load", message: inst ? `${e.message} (${STEM_MODELS[inst].label} model)` : e.message, detail };
   const text = detail.toLowerCase();
@@ -155,7 +156,7 @@ function classify(e: unknown, inst?: Instrument): { code: SeparationErrorCode; m
     return { code: "out-of-memory", message: "Your device ran out of memory while processing. Close other tabs, try a shorter song, choose the Fast mode, or remove fewer instruments at once.", detail };
   if (e instanceof Error && e.message === "runtime-init")
     return { code: "runtime-init", message: "The AI engine could not start in this browser (it failed to load, or neither WebGPU nor WebAssembly is usable). Check your connection and try again, or use an up-to-date Chrome, Edge, Firefox or Safari.", detail };
-  return { code: "inference", message: `Something went wrong while separating the ${inst ? STEM_NOUN[inst] : "audio"}. Please try again.`, detail };
+  return { code: "inference", message: `Something went wrong while separating the ${stems?.length ? stemNoun(stems) : "audio"}. Please try again.`, detail };
 }
 
 /**
@@ -200,11 +201,13 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
   const { jobId } = req;
   const t0 = performance.now();
   const progress = (p: ProcessingProgress) => post({ type: "progress", jobId, progress: p });
-  let currentInst: Instrument | undefined;
+  let currentStems: readonly Instrument[] | undefined;
   try {
     const instruments = normaliseInstruments(req.options.instruments);
     if (instruments.length === 0) throw new Error("No instruments were selected for removal.");
-    const models: StemModelConfig[] = instruments.map((i) => STEM_MODELS[i]);
+    // One run per model: guitar + piano share one run of the 6-source model.
+    const runs = planModelRuns(instruments);
+    const models: StemModelConfig[] = runs.map((r) => r.model);
     const modelRate = models[0].sampleRate;
     if (models.some((m) => m.sampleRate !== modelRate || m.segmentLength !== models[0].segmentLength))
       throw new Error("Selected models disagree on sample rate or segment length.");
@@ -224,10 +227,10 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       maxShift: Math.round(MAX_SHIFT_SEC * modelRate),
     };
     const segs = countSegments(at44[0].length, opts);
-    const cached = await Promise.all(instruments.map((i) => (resident?.inst === i ? Promise.resolve(true) : isModelCached(STEM_MODELS[i]))));
-    // Only the first instrument can find its model resident: the loop drops it before loading another.
+    const cached = await Promise.all(models.map((m) => (resident?.model.id === m.id ? Promise.resolve(true) : isModelCached(m))));
+    // Only the first run can find its model resident: the loop drops it before loading another.
     const job = new JobProgress(
-      instruments.map((id, k) => ({ id, segments: segs, downloadBytes: cached[k] ? 0 : STEM_MODELS[id].totalBytes, resident: k === 0 && resident?.inst === id })),
+      models.map((m, k) => ({ id: m.id, segments: segs, downloadBytes: cached[k] ? 0 : m.totalBytes, resident: k === 0 && resident?.model.id === m.id })),
     );
     progress({ stage: "preparing", fraction: job.prep(1), message: "Preparing audio" });
 
@@ -237,20 +240,22 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
     const { ort, bundle } = await loadOrt(gpuWanted ? "all" : "wasm");
 
     let lastBackend: Backend = "wasm";
-    const count = instruments.length;
-    const of = (k: number) => (count > 1 ? ` (${k + 1} of ${count} instruments)` : "");
+    const count = runs.length;
+    const of = (k: number) => (count > 1 ? ` (${k + 1} of ${count} models)` : "");
 
     for (let k = 0; k < count; k++) {
-      const inst = instruments[k];
-      currentInst = inst;
-      const model = models[k];
-      const instrument = { id: inst, index: k + 1, count };
+      const run = runs[k];
+      const model = run.model;
+      const stems = run.stems;
+      currentStems = stems;
+      const what = stemNoun(stems);
+      const instrument = { id: run.requested[0], index: k + 1, count };
 
       // --- Model: reuse if resident, else drop the previous one first (peak ≈ one model) ---
       const loadStart = performance.now();
       let loadedHere = false;
       let downloadSec = 0;
-      if (resident?.inst !== inst) {
+      if (resident?.model.id !== model.id) {
         loadedHere = true;
         await dropResident();
         const dlStart = performance.now();
@@ -261,8 +266,8 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
             stage: "loading-model",
             fraction: job.load(k, d.loaded, d.total),
             message: d.fromCache
-              ? `Loading ${MODEL_NOUN[inst]} model from cache${of(k)}`
-              : `Downloading ${MODEL_NOUN[inst]} model · ${formatMb(d.loaded)} / ${formatMb(d.total)} MB${of(k)}`,
+              ? `Loading ${modelNoun(stems)} model from cache${of(k)}`
+              : `Downloading ${modelNoun(stems)} model · ${formatMb(d.loaded)} / ${formatMb(d.total)} MB${of(k)}`,
             download: d,
             etaSec: job.eta(k),
             instrument,
@@ -272,20 +277,20 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
           downloadSec = (performance.now() - dlStart) / 1000;
           job.recordDownload(bytes.byteLength, downloadSec);
         }
-        resident = { inst, model, bytes, session: null };
+        resident = { model, bytes, session: null };
       }
-      progress({ stage: "analysing", fraction: job.fraction(), message: `Starting AI engine for ${STEM_NOUN[inst]}${of(k)}`, etaSec: job.eta(k), instrument });
+      progress({ stage: "analysing", fraction: job.fraction(), message: `Starting AI engine for ${what}${of(k)}`, etaSec: job.eta(k), instrument });
       const hadSession = !!resident?.session;
       let { s, backend } = await getSession(ort, bundle === "all" && (await wantsGpu(req.options.backend)));
       // Overhead of getting a model ready (cache read + session creation, download time excluded),
-      // used to estimate the instruments still to come.
+      // used to estimate the models still to come.
       if (loadedHere || !hadSession) job.recordOverhead(Math.max(0, (performance.now() - loadStart) / 1000 - downloadSec));
       job.ready(k);
 
       const separate = (pass: { base: number }, note = "") => {
-        progress({ stage: "analysing", fraction: job.fraction(), message: `Analysing audio for ${STEM_NOUN[inst]}${note}${of(k)}`, segment: { done: 0, total: segs }, backend, etaSec: job.eta(k), instrument });
+        progress({ stage: "analysing", fraction: job.fraction(), message: `Analysing audio for ${what}${note}${of(k)}`, segment: { done: 0, total: segs }, backend, etaSec: job.eta(k), instrument });
         let lastT = performance.now();
-        return extractStem(at44, createSegmentRunner(ort, s, model), {
+        return extractStems(at44, createSegmentRunner(ort, s, model), model.outputs.length, {
           ...opts,
           onSegment: (done, tot) => {
             const now = performance.now();
@@ -294,7 +299,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
             progress({
               stage: "separating",
               fraction,
-              message: `Separating ${STEM_NOUN[inst]} · segment ${done} of ${tot}${note}${of(k)}`,
+              message: `Separating ${what} · segment ${done} of ${tot}${note}${of(k)}`,
               etaSec: job.eta(k),
               segment: { done, total: tot },
               backend,
@@ -304,35 +309,40 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         });
       };
 
-      let stem44: Float32Array[];
+      let stems44: Float32Array[][];
       try {
-        stem44 = await separate({ base: 0 });
+        stems44 = await separate({ base: 0 });
       } catch (e) {
         if (backend !== "webgpu" || classify(e).code === "out-of-memory") throw e;
-        // GPU driver/runtime failure: redo this instrument on the CPU (later ones use it too).
+        // GPU driver/runtime failure: redo this run on the CPU (later ones use it too).
         gpuFailed = true;
         await releaseSession();
         ({ s, backend } = await getSession(ort, false));
-        stem44 = await separate(job.retry(k), " · GPU failed, using CPU");
+        stems44 = await separate(job.retry(k), " · GPU failed, using CPU");
       }
       lastBackend = backend;
-      // Hand the finished stem over right away (transferred): if a later instrument fails or the
-      // job is cancelled, the main thread keeps it and a retry only runs what is still missing.
-      const channels = toNative(stem44, modelRate, req.sampleRate, n, nativeChannels);
-      const transfer = [...new Set(channels.map((c) => c.buffer as ArrayBuffer))];
-      post({ type: "stem", jobId, inst, channels, backend }, transfer);
+      // Hand every finished stem over right away (transferred), also the ones that came for
+      // free (piano with guitar): if a later run fails or the job is cancelled, the main thread
+      // keeps them and a retry only runs what is still missing. One at a time, so the 44.1 kHz
+      // copy of each is released before the next is converted.
+      for (let j = 0; j < model.outputs.length; j++) {
+        const channels = toNative(stems44[j], modelRate, req.sampleRate, n, nativeChannels);
+        stems44[j] = [];
+        const transfer = [...new Set(channels.map((c) => c.buffer as ArrayBuffer))];
+        post({ type: "stem", jobId, inst: model.outputs[j].stem, channels, backend }, transfer);
+      }
 
       // Free this model before loading the next one; the last one stays resident for re-runs.
       if (k < count - 1) await dropResident();
     }
 
-    currentInst = undefined;
-    progress({ stage: "reconstructing", fraction: job.reconstructing(), message: count > 1 ? "Reconstructing audio without the selected instruments" : `Reconstructing audio without ${STEM_NOUN[instruments[0]]}`, backend: lastBackend });
+    currentStems = undefined;
+    progress({ stage: "reconstructing", fraction: job.reconstructing(), message: instruments.length > 1 ? "Reconstructing audio without the selected instruments" : `Reconstructing audio without ${stemNoun(instruments)}`, backend: lastBackend });
     progress({ stage: "finalising", fraction: Math.max(0.99, job.fraction()), message: "Finalising output", backend: lastBackend });
     // Every stem was already delivered by its "stem" message.
     post({ type: "result", jobId, stems: {}, backend: lastBackend, elapsedSec: (performance.now() - t0) / 1000, gpuFailed });
   } catch (e) {
-    const err = classify(e, currentInst);
+    const err = classify(e, currentStems);
     // Free memory after an out-of-memory failure (the engine also restarts the worker).
     if (err.code === "out-of-memory") await dropResident().catch(() => {});
     post({ type: "error", jobId, ...err, gpuFailed });

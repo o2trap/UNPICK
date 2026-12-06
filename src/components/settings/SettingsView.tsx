@@ -7,8 +7,8 @@ import { useStudio } from "@/components/studio/StudioProvider";
 import { cachedModelBytes, clearModelCache, storageEstimate } from "@/lib/storage/model-cache";
 import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 import { formatBytes } from "@/lib/audio/audio-buffer-utils";
-import { QUALITY_PRESETS, STEM_MODELS } from "@/lib/separation/model-config";
-import { INSTRUMENTS, type QualityMode } from "@/types/separation";
+import { QUALITY_PRESETS, SEPARATION_MODELS } from "@/lib/separation/model-config";
+import type { QualityMode } from "@/types/separation";
 import { INSTRUMENT_LABELS, formatDownloadSize } from "@/lib/instrument-labels";
 import { cn } from "@/lib/utils";
 
@@ -99,13 +99,14 @@ export function SettingsView() {
         <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0 flex-1 text-sm">
             <ul aria-label="Separation models" className="divide-y divide-border rounded-lg border border-border">
-              {INSTRUMENTS.map((id) => {
-                const saved = cachedModels?.[id];
+              {SEPARATION_MODELS.map((m) => {
+                // Instruments sharing a model (guitar + piano) share its cache status.
+                const saved = cachedModels?.[m.stems[0]];
                 return (
-                  <li key={id} className="flex items-center justify-between gap-3 px-3 py-2">
-                    <span className="text-foreground">{INSTRUMENT_LABELS[id].label} model</span>
+                  <li key={m.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <span className="text-foreground">{m.stems.map((i) => INSTRUMENT_LABELS[i].label).join(" + ")} model</span>
                     <span className="flex items-center gap-3 text-xs">
-                      <span className="font-mono text-muted-foreground tabular">{formatDownloadSize(STEM_MODELS[id].totalBytes)}</span>
+                      <span className="font-mono text-muted-foreground tabular">{formatDownloadSize(m.totalBytes)}</span>
                       <span className={saved ? "text-success" : "text-muted-foreground"}>
                         {cachedModels === null ? "…" : saved ? "saved on this device" : "not downloaded"}
                       </span>
@@ -116,7 +117,7 @@ export function SettingsView() {
             </ul>
             <p className="mt-3 text-foreground">Cached model files: <span className="font-mono tabular">{cache === null ? "…" : formatBytes(cache)}</span></p>
             {quota && <p className="mt-1 text-xs text-muted-foreground">Site storage in use: {formatBytes(quota.usage)} of {formatBytes(quota.quota)} available</p>}
-            <p className="mt-1 text-xs text-muted-foreground">Each model (~90 MB) is downloaded only when you first remove that instrument. Clearing frees space; models are downloaded again when next needed.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Each model (about 90 MB; guitar + piano share one 60 MB model) is downloaded only when you first remove one of its instruments. Clearing frees space; models are downloaded again when next needed.</p>
           </div>
           <Button variant="outline" disabled={clearing || !cache} className="min-h-10"
             onClick={async () => { setClearing(true); await clearModelCache(); await refresh(); setClearing(false); setCleared(true); }}>

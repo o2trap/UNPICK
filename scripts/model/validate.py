@@ -1,9 +1,11 @@
-"""Validate an exported ONNX stem model (drums, bass, vocals or other) against the reference PyTorch Demucs implementation.
+"""Validate an exported ONNX stem model against the reference PyTorch Demucs implementation.
 
 Implements the exact same pipeline the browser uses (numpy STFT, segmenting, overlap-add)
-and compares the drums stem with demucs.apply.apply_model(). Also reports SDR of the
-drumless residual against the true no-drums stem of the synthetic fixture.
-Usage: python validate.py <checkpoint.th> <model.onnx> <fixture_prefix>
+and compares each exported stem with demucs.apply.apply_model(). Where the synthetic fixture
+has the true stem (drums, bass), also reports the SDR of the stem-free residual.
+Usage: python validate.py <checkpoint.th> <model.onnx> <fixture_prefix> [source[,source...]]
+  source defaults to drums; for htdemucs_6s pass guitar,piano (the fixture has no guitar or
+  piano ground truth, so only ONNX-vs-PyTorch agreement is reported for those).
 """
 import sys
 import numpy as np
@@ -59,7 +61,7 @@ def ispec(z, length):
     return out[:, pad:pad + length]
 
 
-def run_segment(sess, full, off, length):
+def run_segment(sess, full, off, length, sources):
     """Like demucs TensorChunk.padded(): centre the chunk in a SEG window, using real
     neighbouring audio as context and zeros beyond the track edges."""
     L = length
@@ -70,14 +72,20 @@ def run_segment(sess, full, off, length):
     x[:, s0 - start:s1 - start] = full[:, s0:s1]
     z = spec(x)
     mag = np.stack([z[0].real, z[0].imag, z[1].real, z[1].imag])[None].astype(np.float32)
-    ds, dw = sess.run(None, {"mix": x[None], "mag": mag})
-    zc = ds[0].reshape(2, 2, 2048, -1)
-    zc = zc[:, 0] + 1j * zc[:, 1]
-    drums = dw[0] + ispec(zc, SEG)
-    return drums[:, delta // 2:delta // 2 + L]
+    names = [f"{s}_{k}" for s in sources for k in ("spec", "wave")]
+    outs = dict(zip(names, sess.run(names, {"mix": x[None], "mag": mag})))
+    res = {}
+    for s in sources:
+        ds, dw = outs[f"{s}_spec"], outs[f"{s}_wave"]
+        assert ds.shape == (1, 4, 2048, 336) and dw.shape == (1, 2, SEG), (ds.shape, dw.shape)
+        zc = ds[0].reshape(2, 2, 2048, -1)
+        zc = zc[:, 0] + 1j * zc[:, 1]
+        stem = dw[0] + ispec(zc, SEG)
+        res[s] = stem[:, delta // 2:delta // 2 + L]
+    return res
 
 
-def separate(sess, mix, overlap=0.25):
+def separate(sess, mix, sources, overlap=0.25):
     ref = mix.mean(0)
     mu, sd = ref.mean(), ref.std()
     x = (mix - mu) / sd
@@ -85,14 +93,15 @@ def separate(sess, mix, overlap=0.25):
     stride = int((1 - overlap) * SEG)
     w = np.concatenate([np.arange(1, SEG // 2 + 1), np.arange(SEG - SEG // 2, 0, -1)]).astype(np.float64)
     w /= w.max()
-    out = np.zeros_like(x, dtype=np.float64)
+    out = {s: np.zeros_like(x, dtype=np.float64) for s in sources}
     ws = np.zeros(n)
     for off in range(0, n, stride):
-        d = run_segment(sess, x, off, min(SEG, n - off))
-        cl = d.shape[-1]
-        out[:, off:off + cl] += w[:cl] * d
+        seg = run_segment(sess, x, off, min(SEG, n - off), sources)
+        for s, d in seg.items():
+            cl = d.shape[-1]
+            out[s][:, off:off + cl] += w[:cl] * d
         ws[off:off + cl] += w[:cl]
-    return out / ws * sd + mu
+    return {s: o / ws * sd + mu for s, o in out.items()}
 
 
 def sdr(ref, est):
@@ -101,19 +110,17 @@ def sdr(ref, est):
 
 def main():
     ckpt, onnx_path, fx = sys.argv[1:4]
-    source = sys.argv[4] if len(sys.argv) > 4 else "drums"
+    sources = (sys.argv[4] if len(sys.argv) > 4 else "drums").split(",")
     import os
     mix, sr = sf.read(f"{fx}_mix.wav", dtype="float32")
     mix = mix.T
-    has_truth = os.path.exists(f"{fx}_{source}.wav")
-    if has_truth:
-        true_drums = sf.read(f"{fx}_{source}.wav", dtype="float32")[0].T
-        nod = sf.read(f"{fx}_no{source}.wav", dtype="float32")[0].T
     so = ort.SessionOptions()
+    # Same setting the app uses for the low-memory (v2) models (lowMemoryGraph).
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
     import time
     t0 = time.time()
-    drums = separate(sess, mix.astype(np.float64))
+    stems = separate(sess, mix.astype(np.float64), sources)
     print(f"onnx separate: {time.time()-t0:.1f}s for {mix.shape[-1]/sr:.1f}s audio")
 
     from demucs.states import load_model
@@ -126,12 +133,17 @@ def main():
     with torch.no_grad():
         o = apply_model(model, w[None], shifts=0, split=True, overlap=0.25, progress=False)[0]
     o = o * ref.std() + ref.mean()
-    ref_drums = o[model.sources.index(source)].numpy()
-    print(f"ONNX vs PyTorch {source}: SDR {sdr(ref_drums, drums):.1f} dB, max abs diff {np.abs(ref_drums-drums).max():.2e}")
-    if has_truth:
-        print(f"{source} stem SDR vs truth: onnx {sdr(true_drums, drums):.2f} dB, torch {sdr(true_drums, ref_drums):.2f} dB")
-        resid = mix - drums
-        print(f"no-{source} SDR vs truth: {sdr(nod, resid):.2f} dB (input mix baseline {sdr(nod, mix):.2f} dB)")
+    for source in sources:
+        drums = stems[source]
+        ref_drums = o[model.sources.index(source)].numpy()
+        print(f"ONNX vs PyTorch {source}: SDR {sdr(ref_drums, drums):.1f} dB, max abs diff {np.abs(ref_drums-drums).max():.2e}, "
+              f"stem rms {np.sqrt(np.mean(ref_drums ** 2)):.2e}")
+        if os.path.exists(f"{fx}_{source}.wav"):
+            true_drums = sf.read(f"{fx}_{source}.wav", dtype="float32")[0].T
+            nod = sf.read(f"{fx}_no{source}.wav", dtype="float32")[0].T
+            print(f"{source} stem SDR vs truth: onnx {sdr(true_drums, drums):.2f} dB, torch {sdr(true_drums, ref_drums):.2f} dB")
+            resid = mix - drums
+            print(f"no-{source} SDR vs truth: {sdr(nod, resid):.2f} dB (input mix baseline {sdr(nod, mix):.2f} dB)")
 
 
 if __name__ == "__main__":

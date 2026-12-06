@@ -12,13 +12,17 @@ export interface InstrumentLabel {
   noun: string;
   /** One-line description for the picker card. */
   description: string;
+  /** Optional short caveat shown on the picker card (e.g. lower separation quality). */
+  note?: string;
 }
 
 export const INSTRUMENT_LABELS: Record<Instrument, InstrumentLabel> = {
   drums: { label: "Drums", noun: "drums", description: "Kick, snare, hi-hats, cymbals and percussion" },
   bass: { label: "Bass", noun: "bass", description: "Bass guitar, synth bass and sub lines" },
   vocals: { label: "Vocals", noun: "vocals", description: "Lead and backing vocals (karaoke)" },
-  other: { label: "Other", noun: "other", description: "Guitars, keys, synths, everything else" },
+  guitar: { label: "Guitar", noun: "guitar", description: "Electric and acoustic guitars only", note: "Moderate quality: some bleed from similar instruments." },
+  piano: { label: "Piano", noun: "piano", description: "Piano only", note: "Lower quality: expect bleed and artefacts." },
+  other: { label: "Other", noun: "other", description: "Guitars, keys, synths, everything else (includes guitar and piano)" },
 };
 
 /** Dedupe, drop unknown values and sort into canonical INSTRUMENTS order. */
@@ -27,31 +31,63 @@ export function sortInstruments(list: readonly Instrument[]): Instrument[] {
   return INSTRUMENTS.filter((i) => set.has(i));
 }
 
+/**
+ * Overlap rule. The "other" stem (everything that is not drums, bass or vocals) already contains
+ * guitar and piano, so they are "covered by" it. Subtracting "other" AND "guitar" would take the
+ * guitar out twice (leaving an inverted guitar in the mix), so whenever "other" is selected the
+ * covered instruments are dropped: other wins. Guitar and piano together (without other) are
+ * fine: they are two separate sources of one model and do not overlap.
+ */
+export const COVERED_BY: Partial<Record<Instrument, Instrument>> = { guitar: "other", piano: "other" };
+
+/** The selected instrument that already covers `inst` (e.g. "other" for guitar), if any. */
+export function coveredBy(inst: Instrument, selection: readonly Instrument[]): Instrument | undefined {
+  const cover = COVERED_BY[inst];
+  return cover && selection.includes(cover) ? cover : undefined;
+}
+
+/**
+ * Canonical, non-overlapping selection: sortInstruments, then drop every instrument whose cover
+ * is selected. This is what is separated, subtracted and named; it never removes a part twice.
+ * [other, guitar] → [other]; [guitar, piano] → [guitar, piano]; [drums, piano, other] → [drums, other].
+ */
+export function resolveSelection(list: readonly Instrument[]): Instrument[] {
+  const sorted = sortInstruments(list);
+  return sorted.filter((i) => !coveredBy(i, sorted));
+}
+
+/** The selection removes every part of the mix (drums, bass, vocals and other). */
+export function removesEverything(list: readonly Instrument[]): boolean {
+  const set = new Set(resolveSelection(list));
+  return (["drums", "bass", "vocals", "other"] as const).every((i) => set.has(i));
+}
+
 /** "drums", "drums + bass", "drums + bass + vocals". */
 function joinNouns(list: readonly Instrument[]): string {
-  return sortInstruments(list).map((i) => INSTRUMENT_LABELS[i].noun).join(" + ");
+  return resolveSelection(list).map((i) => INSTRUMENT_LABELS[i].noun).join(" + ");
 }
 
 /**
  * Text for the main process button.
  * [] → "SELECT INSTRUMENTS", [drums] → "REMOVE DRUMS", [drums,bass] → "REMOVE DRUMS + BASS",
- * 3+ → "REMOVE 3 INSTRUMENTS", all four → "REMOVE ALL 4 INSTRUMENTS".
+ * 3+ → "REMOVE 3 INSTRUMENTS", drums + bass + vocals + other → "REMOVE ALL INSTRUMENTS".
+ * Counts the resolved selection: [other, guitar] → "REMOVE OTHER".
  */
 export function removeButtonLabel(selected: readonly Instrument[]): string {
-  const list = sortInstruments(selected);
+  const list = resolveSelection(selected);
   if (list.length === 0) return "SELECT INSTRUMENTS";
   if (list.length <= 2) return `REMOVE ${joinNouns(list).toUpperCase()}`;
-  if (list.length === INSTRUMENTS.length) return `REMOVE ALL ${list.length} INSTRUMENTS`;
+  if (removesEverything(list)) return "REMOVE ALL INSTRUMENTS";
   return `REMOVE ${list.length} INSTRUMENTS`;
 }
 
 /**
  * Filename suffix for exports of the processed mix (no extension, no leading separator).
  * [drums] → "drumless", [bass] → "no-bass", [vocals] → "no-vocals", [drums,bass] → "no-drums-bass".
- * An empty list (nothing removed) → "original".
+ * [guitar] → "no-guitar", [guitar,piano] → "no-guitar-piano". An empty list (nothing removed) → "original".
  */
 export function exportBaseSuffix(removed: readonly Instrument[]): string {
-  const list = sortInstruments(removed);
+  const list = resolveSelection(removed);
   if (list.length === 0) return "original";
   if (list.length === 1 && list[0] === "drums") return "drumless";
   return `no-${list.join("-")}`;
@@ -59,7 +95,7 @@ export function exportBaseSuffix(removed: readonly Instrument[]): string {
 
 /** Filename suffix for exporting the removed parts themselves: "drums-only", "bass-vocals-only". */
 export function removedPartsSuffix(removed: readonly Instrument[]): string {
-  const list = sortInstruments(removed);
+  const list = resolveSelection(removed);
   if (list.length === 0) return "removed";
   return `${list.join("-")}-only`;
 }
@@ -70,7 +106,7 @@ export function removedPartsSuffix(removed: readonly Instrument[]): string {
  * ("drums"), otherwise "removed-drums-bass"; original → "original". `click` appends "-click".
  */
 export function exportFileSuffix(track: "result" | "removed" | "original", removed: readonly Instrument[], click = false): string {
-  const list = sortInstruments(removed);
+  const list = resolveSelection(removed);
   const base =
     track === "original" ? "original" : track === "result" ? exportBaseSuffix(list) : list.length === 1 ? list[0] : `removed-${list.join("-") || "parts"}`;
   return click ? `${base}-click` : base;
@@ -89,10 +125,11 @@ export interface TrackNames {
  * [drums] → { "Original", "Drumless", "Drums only" }
  * [bass] → { "Original", "Without bass", "Bass only" }
  * [drums,bass] → { "Original", "Without drums + bass", "Drums + bass only" }
+ * [guitar] → { "Original", "Without guitar", "Guitar only" }
  * 3+ → { "Original", "Without 3 instruments", "Removed parts" }
  */
 export function trackNames(removed: readonly Instrument[]): TrackNames {
-  const list = sortInstruments(removed);
+  const list = resolveSelection(removed);
   if (list.length === 0) return { original: "Original", processed: "Processed", removed: "Removed parts" };
   if (list.length === 1 && list[0] === "drums") return { original: "Original", processed: "Drumless", removed: "Drums only" };
   if (list.length <= 2) {
