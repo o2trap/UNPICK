@@ -155,8 +155,8 @@ function classify(e: unknown, stems?: readonly Instrument[]): { code: Separation
   if (e instanceof RangeError || text.includes("out of memory") || text.includes("memory access out of bounds") || text.includes("allocation failed") || text.includes("bad_alloc"))
     return { code: "out-of-memory", message: "Your device ran out of memory while processing. Close other tabs, try a shorter song, choose the Fast mode, or remove fewer instruments at once.", detail };
   if (e instanceof Error && e.message === "runtime-init")
-    return { code: "runtime-init", message: "The AI engine could not start in this browser (it failed to load, or neither WebGPU nor WebAssembly is usable). Check your connection and try again, or use an up-to-date Chrome, Edge, Firefox or Safari.", detail };
-  return { code: "inference", message: `Something went wrong while separating the ${stems?.length ? stemNoun(stems) : "audio"}. Please try again.`, detail };
+    return { code: "runtime-init", message: "The separation engine couldn't start in this browser. It failed to load, or this browser can't run WebGPU or WebAssembly. Check your connection and try again, or use a recent Chrome, Edge, Firefox or Safari.", detail };
+  return { code: "inference", message: `Something went wrong while separating the ${stems?.length ? stemNoun(stems) : "audio"}. Try again.`, detail };
 }
 
 /**
@@ -234,7 +234,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
     );
     progress({ stage: "preparing", fraction: job.prep(1), message: "Preparing audio" });
 
-    progress({ stage: "loading-model", fraction: job.fraction(), message: "Starting AI engine" });
+    progress({ stage: "loading-model", fraction: job.fraction(), message: "Starting the separation engine" });
     // The CPU-only bundle whenever WebGPU won't be used (always on iOS).
     const gpuWanted = await wantsGpu(req.options.backend);
     const { ort, bundle } = await loadOrt(gpuWanted ? "all" : "wasm");
@@ -279,7 +279,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         }
         resident = { model, bytes, session: null };
       }
-      progress({ stage: "analysing", fraction: job.fraction(), message: `Starting AI engine for ${what}${of(k)}`, etaSec: job.eta(k), instrument });
+      progress({ stage: "analysing", fraction: job.fraction(), message: `Starting the separation engine for ${what}${of(k)}`, etaSec: job.eta(k), instrument });
       const hadSession = !!resident?.session;
       let { s, backend } = await getSession(ort, bundle === "all" && (await wantsGpu(req.options.backend)));
       // Overhead of getting a model ready (cache read + session creation, download time excluded),

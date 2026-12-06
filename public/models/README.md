@@ -1,6 +1,6 @@
 # Model assets
 
-`htdemucs-ft-{drums,bass,vocals,other}-v2/` and `htdemucs-6s-v2/` hold the five separation networks that DRUMLESS downloads **into the browser** and runs locally. A model is downloaded only when the user first removes one of its instruments, then kept in Cache Storage. Nothing here is executed on a server.
+`htdemucs-ft-{drums,bass,vocals,other}-v2/` and `htdemucs-6s-v2/` hold the five separation networks that unpick downloads **into the browser** and runs locally. A model is downloaded only when the user first removes one of its instruments, then kept in Cache Storage. Nothing here is executed on a server.
 
 | Directory | Instrument | Checkpoint | Size |
 | --- | --- | --- | --- |

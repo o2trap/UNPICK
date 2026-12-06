@@ -10,6 +10,7 @@ import type { Instrument } from "@/types/separation";
 import { INSTRUMENTS } from "@/types/separation";
 import { modelBaseUrl, SEPARATION_MODELS, STEM_MODELS } from "@/lib/separation/model-config";
 
+// Legacy name from the app's old name (DRUMLESS), kept so existing users keep their downloaded models.
 const CACHE_NAME = "drumless-models-v1";
 
 /** Minimal manifest shape needed to locate a model's parts in the cache. */
@@ -164,6 +165,28 @@ export async function cachedModelBytes(): Promise<number> {
     return total;
   } catch {
     return 0;
+  }
+}
+
+/**
+ * Removes one model's manifest and parts, leaving the other models cached. Instruments that share
+ * the model (guitar + piano) are cleared together. Resolves true if anything was deleted.
+ */
+export async function clearCachedModel(model: { path: string }): Promise<boolean> {
+  if (!available()) return false;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    // cache.keys() returns Requests with absolute URLs, while modelBaseUrl() may be relative
+    // ("/models"), so resolve both against the page before comparing.
+    const base = typeof location !== "undefined" ? location.href : "http://localhost/";
+    const prefix = new URL(`${modelBaseUrl()}/${model.path}/`, base).href;
+    let removed = false;
+    for (const req of await cache.keys()) {
+      if (new URL(req.url, base).href.startsWith(prefix) && (await cache.delete(req))) removed = true;
+    }
+    return removed;
+  } catch {
+    return false;
   }
 }
 

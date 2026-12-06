@@ -1,16 +1,39 @@
 "use client";
 import { useCallback, useRef, useState } from "react";
-import { AlertCircle, FileAudio, Loader2, Upload } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Loader2, Upload } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ACCEPT_ATTR } from "@/lib/audio/file-validation";
 import { useStudio } from "@/components/studio/StudioProvider";
 import { cn } from "@/lib/utils";
+
+/** Four corner registration ticks drawn on the dropzone well (decorative). */
+function RegistrationTicks({ active }: { active: boolean }) {
+  const tick = cn("pointer-events-none absolute size-3 border-control-edge", active && "border-signal");
+  return (
+    <>
+      <span aria-hidden="true" className={cn(tick, "top-2 left-2 border-t border-l")} />
+      <span aria-hidden="true" className={cn(tick, "top-2 right-2 border-t border-r")} />
+      <span aria-hidden="true" className={cn(tick, "bottom-2 left-2 border-b border-l")} />
+      <span aria-hidden="true" className={cn(tick, "right-2 bottom-2 border-r border-b")} />
+    </>
+  );
+}
+
+function ErrorLine({ children, className }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div role="alert" className={cn("flex items-start gap-3 border-l-2 border-l-destructive py-1 pl-3 text-sm text-foreground", className)}>
+      <span className="shrink-0 pt-px font-mono text-[11px] leading-5 font-medium tracking-[0.08em] text-destructive">ERROR</span>
+      <span className="flex-1">{children}</span>
+    </div>
+  );
+}
 
 export function AudioUploader({ compact = false }: { compact?: boolean }) {
   const { upload } = useStudio();
   const input = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
   const busy = upload.status.state === "reading";
+  const reading = upload.status.state === "reading" ? upload.status : null;
 
   const pick = useCallback(
     (files: FileList | null) => {
@@ -39,15 +62,17 @@ export function AudioUploader({ compact = false }: { compact?: boolean }) {
     return (
       <>
         {hidden}
-        <Button variant="outline" size="sm" onClick={() => input.current?.click()} disabled={busy} className="min-h-9">
-          {busy ? <Loader2 className="animate-spin" /> : <Upload />}
-          <span className="hidden sm:inline">{busy && upload.status.state === "reading" ? `${upload.status.message}…` : "Replace song"}</span>
+        <Button variant="ghost" size="sm" className="min-h-11 px-2.5" onClick={() => input.current?.click()} disabled={busy} aria-label={reading ? reading.message : "Replace song"}>
+          {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
+          <span>{reading ? `${reading.message}…` : "Replace"}</span>
         </Button>
         {upload.status.state === "error" && (
-          <div role="alert" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-lg items-start gap-2.5 rounded-lg border border-destructive/40 bg-popover px-3.5 py-3 text-sm text-destructive shadow-lg">
-            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span className="flex-1">{upload.status.message} The current song is still loaded.</span>
-            <button type="button" onClick={upload.reset} className="cursor-pointer text-xs underline underline-offset-4">Dismiss</button>
+          <div role="alert" className="fixed inset-x-4 bottom-20 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-md border border-border border-l-2 border-l-destructive bg-panel px-3.5 py-3 text-sm text-foreground md:bottom-4">
+            <span className="shrink-0 pt-px font-mono text-[11px] leading-5 font-medium tracking-[0.08em] text-destructive">ERROR</span>
+            <span className="flex-1">{upload.status.message} The song you had open is still loaded.</span>
+            <button type="button" onClick={upload.reset} className="-my-3 -mr-2 inline-flex min-h-11 cursor-pointer items-center px-2 text-xs underline decoration-control-edge underline-offset-4 hover:decoration-foreground">
+              Dismiss
+            </button>
           </div>
         )}
       </>
@@ -55,7 +80,7 @@ export function AudioUploader({ compact = false }: { compact?: boolean }) {
   }
 
   return (
-    <div>
+    <div className="flex h-full flex-col">
       {hidden}
       <div
         role="button"
@@ -80,47 +105,40 @@ export function AudioUploader({ compact = false }: { compact?: boolean }) {
           if (!busy) pick(e.dataTransfer.files);
         }}
         className={cn(
-          "group relative flex min-h-64 cursor-pointer flex-col items-center justify-center gap-4 overflow-hidden rounded-xl border border-dashed border-input bg-panel px-6 py-12 text-center transition-colors duration-200",
-          "hover:border-violet/60 hover:bg-panel-raised",
-          drag && "border-violet bg-violet/[0.06]",
+          "relative flex min-h-55 flex-1 cursor-pointer flex-col justify-between gap-8 rounded-md border border-control-edge bg-well p-5 shadow-well md:min-h-90 md:p-8",
+          "hover:border-muted-foreground",
+          drag && "border-signal bg-signal-wash outline-1 outline-signal",
           busy && "cursor-progress",
         )}
       >
-        <WaveBackdrop />
-        <div className={cn("relative flex size-14 items-center justify-center rounded-2xl border border-border bg-panel-raised text-violet-soft transition-transform duration-200", drag && "scale-110")}>
-          {busy ? <Loader2 className="size-6 animate-spin" aria-hidden="true" /> : <FileAudio className="size-6" aria-hidden="true" />}
-        </div>
-        <div className="relative space-y-1.5">
-          <p className="text-lg font-medium text-foreground">
-            {busy && upload.status.state === "reading" ? `${upload.status.message}…` : drag ? "Drop to import" : "Drop a song here"}
-          </p>
-          <p className="text-sm text-muted-foreground">
-            {busy && upload.status.state === "reading" ? upload.status.fileName : "MP3, WAV or FLAC · read directly from your device, never uploaded"}
-          </p>
-        </div>
-        {!busy && (
-          <Button type="button" tabIndex={-1} className="relative min-h-10 px-4" onClick={(e) => { e.stopPropagation(); input.current?.click(); }}>
-            <Upload /> Browse files
-          </Button>
-        )}
-      </div>
-      {upload.status.state === "error" && (
-        <div role="alert" className="mt-3 flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-3 text-sm text-destructive">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>{upload.status.message}</span>
-        </div>
-      )}
-    </div>
-  );
-}
+        <RegistrationTicks active={drag} />
+        <span className="engraved text-muted-foreground">Input</span>
 
-function WaveBackdrop() {
-  const bars = Array.from({ length: 64 }, (_, i) => 0.25 + 0.75 * Math.abs(Math.sin(i * 0.37) * Math.cos(i * 0.11)));
-  return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 flex h-24 items-end gap-[3px] px-6 opacity-[0.12]">
-      {bars.map((h, i) => (
-        <span key={i} className="flex-1 rounded-t-sm bg-gradient-to-t from-violet to-blue" style={{ height: `${h * 100}%` }} />
-      ))}
+        <div className="space-y-2">
+          <p className="heading-type text-2xl leading-[30px] text-foreground">
+            {reading ? `${reading.message}…` : drag ? "Let go to load it" : "Load a song"}
+          </p>
+          <p className="readout truncate text-[13px] text-muted-foreground">{reading ? reading.fileName : "MP3 · WAV · FLAC, up to 30 min"}</p>
+        </div>
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          {busy ? (
+            <span className="inline-flex h-11 items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-signal" strokeWidth={1.75} aria-hidden="true" />
+              Reading the file on this device
+            </span>
+          ) : (
+            <>
+              {/* A look-alike, not a second button: the whole well is the button (no nested interactive). */}
+              <span aria-hidden="true" className={cn(buttonVariants({ variant: "light", size: "lg" }), "pointer-events-none w-full sm:w-auto")}>
+                <Upload aria-hidden="true" /> Browse files
+              </span>
+              <span className="text-sm text-muted-foreground">or drop it here</span>
+            </>
+          )}
+        </div>
+      </div>
+      {upload.status.state === "error" && <ErrorLine className="mt-3">{upload.status.message}</ErrorLine>}
     </div>
   );
 }

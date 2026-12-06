@@ -69,16 +69,16 @@ function joinNouns(list: readonly Instrument[]): string {
 
 /**
  * Text for the main process button.
- * [] → "SELECT INSTRUMENTS", [drums] → "REMOVE DRUMS", [drums,bass] → "REMOVE DRUMS + BASS",
- * 3+ → "REMOVE 3 INSTRUMENTS", drums + bass + vocals + other → "REMOVE ALL INSTRUMENTS".
+ * [] → "PICK A PART", [drums] → "REMOVE DRUMS", [drums,bass] → "REMOVE DRUMS + BASS",
+ * 3+ → "REMOVE 3 PARTS", drums + bass + vocals + other → "REMOVE ALL PARTS".
  * Counts the resolved selection: [other, guitar] → "REMOVE OTHER".
  */
 export function removeButtonLabel(selected: readonly Instrument[]): string {
   const list = resolveSelection(selected);
-  if (list.length === 0) return "SELECT INSTRUMENTS";
+  if (list.length === 0) return "PICK A PART";
   if (list.length <= 2) return `REMOVE ${joinNouns(list).toUpperCase()}`;
-  if (removesEverything(list)) return "REMOVE ALL INSTRUMENTS";
-  return `REMOVE ${list.length} INSTRUMENTS`;
+  if (removesEverything(list)) return "REMOVE ALL PARTS";
+  return `REMOVE ${list.length} PARTS`;
 }
 
 /**

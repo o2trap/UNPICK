@@ -25,7 +25,7 @@ This drives the production build in a real browser with the **real HTDemucs mode
 - Cross-origin isolation is active, and the privacy statement is shown.
 - `notes.txt`, `corrupt.mp3` and `truncated.wav` are rejected with readable errors.
 - **PWA:** `/manifest.webmanifest` is JSON with `display: standalone` and every icon loads; `/sw.js` is served with COOP/COEP; the service worker registers and becomes active, and a reload served through it is still cross-origin isolated.
-- After each import the instrument picker shows all six instruments with **none selected**, and the process button reads **SELECT INSTRUMENTS** and is disabled; selecting *Drums* enables **REMOVE DRUMS**.
+- After each import the instrument picker shows all six instruments with **none selected**, and the process button reads **PICK A PART** and is disabled; selecting *Drums* enables **REMOVE DRUMS**.
 - **Tempo:** the WAV fixture (exactly 110 BPM) is detected at 110 ± 1 BPM; the metronome switch and the `C` key each turn the metronome on and off.
 - **Metronome export:** the drumless WAV is exported again with *Include metronome* (`-click` suffix, same format/length); the difference between the two files starts on the song's true beat grid (±40 ms) and > 80 % of its energy lies within ±40 ms of beats predicted from the BPM shown in the UI.
 - **Stem reuse:** after Drums is processed, selecting Drums + Bass runs only the bass model (progress mentions bass, never drums).
@@ -42,7 +42,7 @@ Fixtures (`tests/fixtures/audio/`) are a synthetic, royalty-free song generated 
 
 #### Latest results
 
-See `tests/e2e/last-run.json` (written by every run). Run on 2026-12-05 (4 vCPU, no GPU, WASM backend) — 34/34 checks:
+See `tests/e2e/last-run.json` (written by every run). Run on 2026-12-05 (4 vCPU, no GPU, WASM backend): 34 of 34 checks passed.
 
 | Input | Mode | Time (12 s audio) | Drumless SDR | Unprocessed mix SDR |
 | --- | --- | --- | --- | --- |
@@ -70,32 +70,32 @@ Guitar + piano (`htdemucs-6s-v2`, `validate.py … guitar,piano`): 84.0 dB (guit
 
 Run on each target browser (Chrome, Edge, Firefox, Safari desktop; Chrome Android; Safari iOS):
 
-- [ ] Home page loads; header shows Home / How it works / Supported formats / Settings and the "Processed locally" badge.
+- [ ] Home page loads; header shows Studio / How it works / Formats / Settings and the "LOCAL · NO UPLOAD" status readout.
 - [ ] Settings → This device: WebGPU status shown; *Multi-threaded WebAssembly* ✓ on desktop.
 - [ ] Drag-and-drop an MP3 → name, size, duration, sample rate and channels are shown.
 - [ ] Browse for a FLAC and a WAV → both import.
 - [ ] Drop a `.txt` / renamed `.jpg` → friendly error, nothing else changes.
-- [ ] After import: the instrument picker shows Drums / Bass / Vocals / Guitar / Piano / Other with **nothing selected** (2 columns at 375 px, 3 on desktop); the button reads SELECT INSTRUMENTS and is disabled with a hint. Each card shows "90 MB download" (guitar/piano: "60 MB download"), "Cached" or "Ready". Guitar and piano show their quality note.
-- [ ] Select Guitar → REMOVE GUITAR; the hint says guitar and piano come from one model and the download is 60 MB. After the run, the Piano card shows "Ready"; selecting Piano instead applies instantly. Monitors read "Without guitar" / "Guitar only"; export names `<song>-no-guitar.wav`, removed parts `<song>-guitar.wav`.
+- [ ] After import: the instrument picker shows Drums / Bass / Vocals / Guitar / Piano / Other with **nothing selected** (2 columns at 375 px, 3 on desktop); the button reads PICK A PART and is disabled with one hint under it ("Nothing picked yet."). On parts without a caveat the size badge sits on the name row. Each card shows "90 MB download" (guitar/piano: "60 MB download"), "Cached" or "Ready". Guitar and piano show their quality note.
+- [ ] Select Guitar → REMOVE GUITAR; the hint says guitar and piano come from one model and the download is 60 MB. After the run, the Piano card shows "Ready"; selecting Piano instead applies straight away. Monitors read "Without guitar" / "Guitar only"; export names `<song>-no-guitar.wav`, removed parts `<song>-guitar.wav`.
 - [ ] Select Guitar + Piano, then Other → Guitar and Piano show "Included in Other" (checked, dashed, cannot be toggled), the button reads REMOVE OTHER and the hint says Other already includes guitar and piano. Deselect Other → Guitar and Piano are unselected and selectable again.
-- [ ] Select all → REMOVE ALL INSTRUMENTS (guitar/piano included in Other).
+- [ ] Select all → REMOVE ALL PARTS (guitar/piano included in Other).
 - [ ] Tempo: "Detecting tempo…" then "Detected N BPM" with a confidence level within a second or two of import; the metronome switch (and `C`) clicks in time while playing, also across seeks and loops; ½×/2×, typed BPM, tap tempo, downbeat ◀/▶ and "Reset to detected" work.
 - [ ] Select Drums → REMOVE DRUMS → stages progress (Prepare → Model → Separate → Rebuild), segment counter, ETA, and the backend (WebGPU/WASM) is shown.
 - [ ] UI stays responsive during processing (scroll, open menus, play original).
 - [ ] CANCEL mid-run → "Cancelled"; REMOVE DRUMS works again; second run uses cached model ("Loading … from cache").
-- [ ] Select Drums + Vocals → only the vocals model runs ("Separating vocals"); the drums stem is reused. Then deselect Vocals → REMOVE DRUMS applies instantly with no processing. Playback doesn't change until the button is pressed.
-- [ ] Original / Drumless / Drums only (names follow the selection, e.g. "Without drums + vocals") switch instantly with no position jump; A/B (button and `B` key).
+- [ ] Select Drums + Vocals → only the vocals model runs ("Separating vocals"); the drums stem is reused. Then deselect Vocals → REMOVE DRUMS applies straight away with no processing. Playback doesn't change until the button is pressed.
+- [ ] Original / Drumless / Drums only (names follow the selection, e.g. "Without drums + vocals") switch with no gap and no position jump; Left/Right arrows move between them inside the group; A/B (button and `B` key).
 - [ ] Removal amount slider changes the sound live; 0 % equals the original.
-- [ ] Output volume, Preserve stereo (off → mono), Loop (`L`), Shift-drag loop region, Mute (`M`), Space, ←/→ all work.
+- [ ] Output volume, Keep stereo (off → mono), Loop (`L`), Shift-drag loop region, Mute (`M`), Space, ←/→ all work.
 - [ ] Export WAV 16, WAV 24, MP3 320 → files named `<song>-drumless.<ext>`, play correctly in another player, correct length.
 - [ ] Export the Removed parts (`<song>-drums.wav`, or `<song>-removed-drums-bass.wav` for several) and the Original (`<song>-original.wav`); "Include metronome" adds the click and `-click` to the name (`<song>-drumless-click.wav`) without clipping.
 - [ ] Export with fades + loudness normalisation → audible fades, consistent level, no clipping.
 - [ ] Navigate to How it works and back → the song and results are still loaded; playback paused.
 - [ ] Switch tabs during processing → returning shows the background-tab notice; processing completes.
-- [ ] Settings → Model cache lists Drums / Bass / Vocals / Guitar + Piano / Other with size (60 MB for guitar + piano) and saved/not downloaded; Clear all models → size drops to 0, the picker shows "90 MB download" again; next run downloads again.
-- [ ] Mobile: portrait layout has no horizontal scroll; controls are at least 44 px; a 3–4 minute song completes (slowly) with the screen on.
+- [ ] Settings → Downloaded models lists Drums / Bass / Vocals / Guitar + Piano / Other with size (60 MB for guitar + piano) and cached/not downloaded. Clear on one row removes only that model (the row turns "not downloaded"). Clear all models → "Models on disk" reads "none", the key disappears, the picker shows "90 MB download" again; next run downloads again.
+- [ ] Mobile: portrait layout has no horizontal scroll down to 320 px; controls are at least 44 px; the header shows a "Menu" text key (Escape or tapping outside closes it and returns focus to the key); Removal settings are folded behind one summary row; the bottom bar (play, timecode, BPM, click) stays visible and the install banner sits above it; a 3–4 minute song completes (slowly) with the screen on.
 - [ ] DevTools → Network during a full run: only same-origin GETs (pages, runtime, model). No uploads.
-- [ ] Add to home screen: Chrome/Edge desktop and Android show the install option (or the in-app install prompt); Safari iOS shows the "Share → Add to Home Screen" hint. The installed app opens standalone (no browser UI) with the DRUMLESS icon and dark splash.
+- [ ] Add to home screen: Chrome/Edge desktop and Android show the install option (or the in-app install prompt); Safari iOS shows the "Share → Add to Home Screen" hint. The installed app opens standalone (no browser UI) with the unpick icon and dark splash.
 - [ ] Installed app: Settings → This device still shows *Multi-threaded WebAssembly* ✓ (cross-origin isolation survives the service worker); processing works.
 - [ ] Offline: after one visit and one processed song, turn on airplane mode → the app opens, imports a file and removes the drums with the cached model; uncached instruments show a clear error instead of hanging.
 - [ ] After a new deployment, reopening the installed app picks up the new version (no stale shell).

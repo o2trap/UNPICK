@@ -46,7 +46,7 @@ export function validateFile(name: string, size: number, head: Uint8Array): Supp
   if (size > MAX_FILE_BYTES) throw new AudioImportError("This file is larger than 1 GB, which is too big to process in a browser.", "too-large");
   const byExt = extensionFormat(name);
   const sniffed = sniffFormat(head);
-  if (!byExt && !sniffed) throw new AudioImportError("Unsupported file type. Please choose an MP3, WAV or FLAC file.", "unsupported");
+  if (!byExt && !sniffed) throw new AudioImportError("Unsupported file type. Choose an MP3, WAV or FLAC file.", "unsupported");
   if (!sniffed) throw new AudioImportError(`This doesn't look like a valid ${byExt!.toUpperCase()} file. It may be corrupted or use a different format.`, "corrupt");
   return sniffed;
 }

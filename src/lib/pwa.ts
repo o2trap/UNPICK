@@ -15,7 +15,7 @@ export interface BeforeInstallPromptEvent extends Event {
 export type InstallOutcome = "accepted" | "dismissed" | "unavailable";
 export type PersistResult = "granted" | "denied" | "unsupported";
 
-/** How (and whether) this browser can add DRUMLESS to the home screen. */
+/** How (and whether) this browser can add unpick to the home screen. */
 export type InstallMethod =
   /** Chromium fired beforeinstallprompt: a real "Install" button can call prompt(). */
   | "prompt"
@@ -28,6 +28,7 @@ export type InstallMethod =
   /** No install path we can offer honestly. */
   | "none";
 
+// Legacy key from the app's old name (DRUMLESS), kept so existing users keep their prefs.
 export const INSTALL_DISMISS_KEY = "drumless:install-dismissed";
 export const SW_URL = "/sw.js";
 
@@ -286,7 +287,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
     }
     return reg;
   } catch (err) {
-    console.warn("[DRUMLESS] service worker registration failed", err);
+    console.warn("[unpick] service worker registration failed", err);
     return null;
   }
 }

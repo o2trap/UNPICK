@@ -8,17 +8,17 @@ describe("instrument labels", () => {
     expect(sortInstruments(["other", "piano", "guitar", "vocals"])).toEqual(["vocals", "guitar", "piano", "other"]);
   });
   it("labels the process button", () => {
-    expect(removeButtonLabel([])).toBe("SELECT INSTRUMENTS");
+    expect(removeButtonLabel([])).toBe("PICK A PART");
     expect(removeButtonLabel(["drums"])).toBe("REMOVE DRUMS");
     expect(removeButtonLabel(["bass", "drums"])).toBe("REMOVE DRUMS + BASS");
-    expect(removeButtonLabel(["drums", "bass", "vocals"])).toBe("REMOVE 3 INSTRUMENTS");
-    expect(removeButtonLabel(["drums", "bass", "vocals", "other"])).toBe("REMOVE ALL INSTRUMENTS");
+    expect(removeButtonLabel(["drums", "bass", "vocals"])).toBe("REMOVE 3 PARTS");
+    expect(removeButtonLabel(["drums", "bass", "vocals", "other"])).toBe("REMOVE ALL PARTS");
     // Select all → guitar/piano fold into other.
-    expect(removeButtonLabel(["drums", "bass", "vocals", "guitar", "piano", "other"])).toBe("REMOVE ALL INSTRUMENTS");
+    expect(removeButtonLabel(["drums", "bass", "vocals", "guitar", "piano", "other"])).toBe("REMOVE ALL PARTS");
     expect(removeButtonLabel(["guitar"])).toBe("REMOVE GUITAR");
     expect(removeButtonLabel(["piano", "guitar"])).toBe("REMOVE GUITAR + PIANO");
     expect(removeButtonLabel(["guitar", "other"])).toBe("REMOVE OTHER");
-    expect(removeButtonLabel(["drums", "bass", "vocals", "guitar", "piano"])).toBe("REMOVE 5 INSTRUMENTS");
+    expect(removeButtonLabel(["drums", "bass", "vocals", "guitar", "piano"])).toBe("REMOVE 5 PARTS");
   });
   it("builds export suffixes", () => {
     expect(exportBaseSuffix(["drums"])).toBe("drumless");

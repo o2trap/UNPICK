@@ -166,9 +166,9 @@ export interface QualityPreset {
 
 /** Every preset runs the same network; they trade time for smoother, averaged estimates. */
 export const QUALITY_PRESETS: Record<QualityMode, QualityPreset> = {
-  fast: { label: "Fast", overlap: 0.1, shifts: 1, description: "10% segment overlap. Quickest; slightly more edge artefacts." },
-  balanced: { label: "Balanced", overlap: 0.25, shifts: 1, description: "25% overlap — the Demucs reference setting." },
-  high: { label: "High Quality", overlap: 0.25, shifts: 2, description: "25% overlap plus 2× time-shift averaging. About twice as slow." },
+  fast: { label: "Fast", overlap: 0.1, shifts: 1, description: "10% overlap between segments. Quickest, with a few more artefacts at segment edges." },
+  balanced: { label: "Balanced", overlap: 0.25, shifts: 1, description: "25% overlap. This is the setting Demucs uses by default." },
+  high: { label: "High Quality", overlap: 0.25, shifts: 2, description: "25% overlap, run twice with a small time shift and averaged. About twice as slow." },
 };
 
 /** Demucs' shift trick shifts by up to 0.5 s. */

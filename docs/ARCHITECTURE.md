@@ -1,5 +1,7 @@
 # Architecture
 
+How unpick (formerly DRUMLESS) works. Internal storage keys keep the old `drumless` prefix on purpose; see the README.
+
 ## Phase 1 research summary (model selection)
 
 | Candidate | Licence | Browser feasibility | Drum quality | Decision |
@@ -36,7 +38,9 @@ Constraints we checked:
 | Multi-instrument progress planning and ETA | `lib/separation/worker-protocol.ts` (`JobProgress`) |
 | Tempo / beat detection (onset envelopes, tempogram, octave choice, beat tracking, meter + downbeat) | `lib/audio/tempo.ts`, `workers/analysis.worker.ts`, `lib/audio/tempo-analyzer.ts` |
 | Metronome (click synthesis, beat grid edits, export mix) | `lib/audio/metronome.ts`; live scheduling in `lib/audio/playback-engine.ts` (`clicksInWindow`) |
-| Instrument picker, metronome UI, labels | `components/processing/InstrumentPicker.tsx`, `components/player/MetronomeControls.tsx`, `lib/instrument-labels.ts` |
+| Parts picker, tempo module (04 TEMPO) and metronome UI, labels | `components/processing/InstrumentPicker.tsx`, `components/player/TempoPanel.tsx`, `components/player/MetronomeControls.tsx`, `lib/instrument-labels.ts` |
+| Studio layout (numbered modules 01 SONG, 02 PARTS, 03 PLAYER, 04 TEMPO, 05 EXPORT; phone bottom bar) and manual pages | `components/studio/Studio.tsx`, `components/manual/*`, `app/how-it-works`, `app/formats`, `app/settings` |
+| Visual system (hardware panels, LEDs, keys, faders; one orange accent for live/armed state) | `app/globals.css` tokens, `components/ui/*` (`led`, `well`, `kbd`, `panel`, `radio-keys`), spec in `design-system/unpick/MASTER.md` |
 | Main-thread job control and cancellation | `lib/separation/separation-engine.ts`, `hooks/useAudioProcessing.ts` |
 | Reconstruction (subtract Σ removed stems, gain, mono fold, LUFS, fades, peak ceiling, metronome clicks under the ceiling) | `lib/audio/audio-reconstruction.ts`, `lib/audio/loudness.ts` |
 | Encoding (WAV 16/24, MP3) | `lib/audio/audio-encoder.ts`, `workers/export.worker.ts`, `hooks/useExport.ts` |
@@ -71,7 +75,7 @@ The ft *other* stem is everything that is not drums, bass or vocals, so it alrea
 ## Instrument selection and the stem cache
 
 - Nothing is preselected. Every import starts with an empty selection, and the process button is disabled until at least one instrument is chosen.
-- `StudioProvider.process()` sends only the selected instruments that have no stem yet at the current quality to the worker. Results merge into the per-quality stem set. If every selected stem is already held, the worker is skipped and the result is applied instantly.
+- `StudioProvider.process()` sends only the selected instruments that have no stem yet at the current quality to the worker. Results merge into the per-quality stem set. If every selected stem is already held, the worker is skipped and the result is applied straight away.
 - `applied` is what the current playback/export result removes. Changing the selection does not change playback until the user presses the process button again.
 - A run at a different quality replaces the stem set. Import and Clear drop it.
 - Each model is downloaded only when one of its instruments is first processed, then kept in Cache Storage. Settings lists the cache status of all five models (guitar + piano is one entry).

@@ -87,18 +87,18 @@ export function resourceWarning(durationSec: number, sampleRate: number, caps: D
   const need = estimateJobMemoryBytes(durationSec, sampleRate, work, channels);
   const { models, instruments } = shape(work);
   const needGb = need / 1024 ** 3;
-  if (durationSec > 30 * 60) return { level: "block", message: `This track is ${Math.round(durationSec / 60)} minutes long. Tracks over 30 minutes need more memory than a browser tab can safely use — please trim it first.` };
+  if (durationSec > 30 * 60) return { level: "block", message: `This track is ${Math.round(durationSec / 60)} minutes long. Tracks over 30 minutes need more memory than a browser tab can safely use. Trim it first.` };
   if (caps?.ios) {
     // Safari on iPhone/iPad has a hard per-tab memory limit and gives no warning before it
     // reloads the page ("A problem repeatedly occurred"). The models run one at a time, so the
     // model count adds time, and a little memory for each finished stem.
     const min = Math.round(durationSec / 60);
     const what = instruments > 1 ? `removing ${instruments} instruments (${models} model${models > 1 ? "s, one after another" : ""})` : "this separation";
-    if (durationSec > 12 * 60) return { level: "block", message: `This track is ${min} minutes long. On iPhone and iPad, tracks over 12 minutes need more memory than Safari allows a tab — please trim it first, or use a computer.` };
+    if (durationSec > 12 * 60) return { level: "block", message: `This track is ${min} minutes long. On iPhone and iPad, tracks over 12 minutes need more memory than Safari gives a tab. Trim it first, or use a computer.` };
     if (durationSec > 6 * 60) return { level: "warn", message: `This track is ${min} minutes long. On iPhone and iPad, ${what} may run out of memory, and Safari would then reload the page. Close other tabs and apps, or trim the track to under 6 minutes.` };
   }
   const mem = caps?.deviceMemoryGb; // browsers cap this value at 8
-  if (mem && needGb > mem * 0.5) return { level: "warn", message: `This track needs roughly ${needGb.toFixed(1)} GB of memory to process and your device reports ${mem} GB. It may fail — close other tabs or use a shorter excerpt.` };
+  if (mem && needGb > mem * 0.5) return { level: "warn", message: `This track needs about ${needGb.toFixed(1)} GB of memory and your device reports ${mem} GB, so it may fail. Close other tabs, or use a shorter excerpt.` };
   if (durationSec > 12 * 60) return { level: "warn", message: `Long track (${Math.round(durationSec / 60)} min): processing will take a while${models > 1 ? ` (${models} models run one after another)` : ""} and needs about ${needGb.toFixed(1)} GB of memory.` };
   if (caps?.mobile) return { level: "info", message: `Phones and tablets can process songs, but it is much slower than a desktop and may stop if you switch apps.${models > 1 ? ` This runs ${models} models one after another, so it takes about ${models}× as long.` : ""} Keep this tab open and the screen on.` };
   return null;

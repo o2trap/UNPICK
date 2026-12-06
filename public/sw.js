@@ -1,4 +1,4 @@
-/* DRUMLESS service worker.
+/* unpick service worker.
  *
  * Purpose: make the installed / home-screen app open offline and keep the app shell
  * (JS/CSS, ONNX Runtime, encoders, icons) on the device. It deliberately does NOT touch the
@@ -17,6 +17,9 @@
  */
 // v2: worker scripts are cached per URL fragment and re-wrapped (see workerScript below).
 const SHELL_VERSION = "v2";
+// Legacy prefix from the app's old name (DRUMLESS), kept so existing users' shell caches are
+// recognised and cleaned up on activate. The model cache "drumless-models-v1" is likewise kept
+// so existing users keep their downloaded models.
 const CACHE_PREFIX = "drumless-shell-";
 const STATIC_CACHE = `${CACHE_PREFIX}static-${SHELL_VERSION}`;
 const PAGES_CACHE = `${CACHE_PREFIX}pages-${SHELL_VERSION}`;

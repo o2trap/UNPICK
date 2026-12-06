@@ -4,15 +4,15 @@ import type { MetadataRoute } from "next";
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "DRUMLESS",
-    short_name: "DRUMLESS",
-    description: "Remove the drums from any song, entirely on your device. Your music never leaves your browser.",
+    name: "unpick",
+    short_name: "unpick",
+    description: "Take a part out of any song and play it yourself. Runs on your device, so the file is never uploaded.",
     start_url: "/",
     scope: "/",
     display: "standalone",
     orientation: "any",
-    background_color: "#0a0a0d",
-    theme_color: "#0a0a0d",
+    background_color: "#121211",
+    theme_color: "#121211",
     categories: ["music", "entertainment", "utilities"],
     icons: [
       { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },

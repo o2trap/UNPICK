@@ -1,9 +1,9 @@
 "use client";
-import { AlertTriangle, Info, Music2, Sparkles, Square, Trash2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Panel, PanelHeader } from "@/components/ui/panel";
+import { PanelHeader } from "@/components/ui/panel";
 import { stemInstruments, useStudio } from "@/components/studio/StudioProvider";
-import { InstrumentPicker } from "./InstrumentPicker";
+import { InstrumentPicker, InstrumentPickerActions } from "./InstrumentPicker";
+import { ProcessingSettings } from "./ProcessingSettings";
 import { INSTRUMENTS, type Instrument } from "@/types/separation";
 import { downloadBytesFor, planModelRuns, producedStems, STEM_MODELS } from "@/lib/separation/model-config";
 import { formatDownloadSize, removeButtonLabel, trackNames } from "@/lib/instrument-labels";
@@ -11,7 +11,6 @@ import { FileInformation } from "@/components/upload/FileInformation";
 import { AudioUploader } from "@/components/upload/AudioUploader";
 import { ProcessingProgress } from "./ProcessingProgress";
 import { resourceWarning } from "@/lib/device";
-import { formatTime } from "@/lib/audio/audio-buffer-utils";
 import { formatDuration } from "@/hooks/useAudioProcessing";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +18,13 @@ const MODEL_SIZES = Object.fromEntries(INSTRUMENTS.map((i) => [i, STEM_MODELS[i]
 
 const sameSet = (a: readonly Instrument[], b: readonly Instrument[]) => a.length === b.length && a.every((x) => b.includes(x));
 
+/** Module faceplate as a plain div (the song and parts modules share one labelled <section>). */
+const moduleFace = "rounded-lg border border-border bg-panel";
+
+/**
+ * 01 SONG and 02 PARTS. Both sit in one <section aria-labelledby="song-title"> so the song's
+ * status, progress and errors stay together (the e2e progress log observes this element).
+ */
 export function ProcessingPanel() {
   const s = useStudio();
   const { audio, processing, stem, selected, applied } = s;
@@ -46,109 +52,134 @@ export function ProcessingPanel() {
   const showStatus = running || p.stage === "error" || p.stage === "cancelled" || (p.stage === "complete" && upToDate);
 
   return (
-    <Panel aria-labelledby="song-title">
-      <PanelHeader
-        title="Song"
-        icon={<Music2 />}
-        actions={
-          <>
-            <AudioUploader compact />
-            <Button variant="ghost" size="sm" className="min-h-9" onClick={s.clear} aria-label="Remove song from the studio">
-              <Trash2 /> <span className="hidden sm:inline">Clear</span>
-            </Button>
-          </>
-        }
-      />
-      <div className="border-b border-border px-4 pt-4 sm:px-5">
-        <h1 id="song-title" className="truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl" title={audio.info.name}>
-          {audio.info.baseName}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {formatTime(audio.info.durationSec)} total
-          {stem && applied.length > 0 && ` · ${names.processed} · last separation took ${formatDuration(stem.elapsedSec)} on ${stem.backend === "webgpu" ? "WebGPU" : "CPU (WebAssembly)"}`}
-        </p>
-      </div>
-      <div className="border-b border-border">
-        <FileInformation />
-      </div>
-
-      <div className="space-y-4 p-4 sm:p-5">
-        <InstrumentPicker
-          selected={selected}
-          onChange={s.setSelected}
-          disabled={running}
-          cached={s.cachedModels ?? {}}
-          sizes={MODEL_SIZES}
-          processed={processed}
+    <section aria-labelledby="song-title" className="space-y-4">
+      {/* 01 SONG */}
+      <div className={moduleFace}>
+        <PanelHeader
+          title="Song"
+          index="01"
+          actions={
+            <>
+              <AudioUploader compact />
+              <Button variant="ghost" size="sm" className="min-h-11 px-2.5" onClick={s.clear} aria-label="Remove song from the studio">
+                Clear
+              </Button>
+            </>
+          }
         />
-
-        {warning && (
-          <div
-            role={warning.level === "info" ? "note" : "alert"}
-            className={cn(
-              "flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-sm",
-              warning.level === "info" ? "border-blue/30 bg-blue/10 text-blue-soft" : "border-amber-500/30 bg-amber-500/10 text-amber-300",
-            )}
-          >
-            {warning.level === "info" ? <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />}
-            <span>{warning.message}</span>
-          </div>
-        )}
-
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-          {!running ? (
-            <Button
-              key="start"
-              size="lg"
-              onClick={s.process}
-              disabled={blocked || selected.length === 0 || upToDate}
-              aria-describedby={showStatus ? undefined : "process-hint"}
-              className="h-12 min-w-56 gap-2 rounded-xl bg-gradient-to-r from-violet to-[#6d5cf6] px-6 text-sm font-semibold tracking-[0.14em] text-white shadow-[0_0_24px_rgb(139_92_246/0.35)] hover:from-violet hover:to-violet hover:shadow-[0_0_32px_rgb(139_92_246/0.5)]"
-            >
-              {selected.length > 0 && missing.length === 0 ? <Zap className="size-4" /> : <Sparkles className="size-4" />}
-              {removeButtonLabel(selected)}
-            </Button>
-          ) : (
-            <Button key="cancel" size="lg" variant="outline" onClick={processing.userCancel} className="h-12 min-w-56 gap-2 rounded-xl text-sm font-semibold tracking-wider">
-              <Square className="size-3.5" fill="currentColor" /> CANCEL
-            </Button>
-          )}
-          <div className="min-w-0 flex-1">
-            {showStatus ? (
-              <ProcessingProgress progress={p} />
-            ) : (
-              <p id="process-hint" className="text-sm text-muted-foreground">
-                {selected.length === 0
-                  ? "Select at least one instrument above to start."
-                  : upToDate
-                    ? `The player already has ${names.processed.toLowerCase()} — change the selection or quality to process again.`
-                    : missing.length === 0
-                      ? "All selected instruments are already separated — applies instantly."
-                      : `Runs the HTDemucs AI model${runs.length > 1 ? `s (${runs.length}, one after another)` : ""} on this device.${
-                          downloadBytes > 0 ? ` Downloads ${formatDownloadSize(downloadBytes)} once; cached afterwards.` : " Models are already on this device."
-                        }`}
+        <div className="space-y-3 px-4 py-4 md:px-5">
+          <div className="min-w-0">
+            <h1 id="song-title" className="heading-type truncate text-xl leading-7 text-foreground" title={audio.info.name}>
+              {audio.info.baseName}
+            </h1>
+            {stem && applied.length > 0 && (
+              <p className="mt-0.5 text-[13px] text-muted-foreground">
+                {names.processed}. Last separation took <span className="readout">{formatDuration(stem.elapsedSec)}</span> on{" "}
+                {stem.backend === "webgpu" ? "WebGPU" : "the CPU (WebAssembly)"}.
               </p>
             )}
           </div>
+          <FileInformation />
         </div>
-
-        {processing.error && (
-          <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-3 text-sm text-destructive">
-            <p className="font-medium">{processing.error.message}</p>
-            {processing.error.detail && (
-              <details className="mt-1.5 text-xs text-destructive/80">
-                <summary className="cursor-pointer">Technical details</summary>
-                <code className="mt-1 block break-all font-mono">{processing.error.detail}</code>
-              </details>
-            )}
-          </div>
-        )}
-        {running && processing.hiddenDuringRun && (
-          <p role="note" className="text-xs text-amber-300">
-            This tab was in the background. Browsers may slow down or pause background tabs — keep DRUMLESS visible for the fastest processing.
-          </p>
-        )}
       </div>
-    </Panel>
+
+      {/* 02 PARTS */}
+      <div className={moduleFace}>
+        <PanelHeader
+          id="parts-title"
+          title="Parts to remove"
+          index="02"
+          actions={<InstrumentPickerActions selected={selected} onChange={s.setSelected} disabled={running} />}
+        />
+        <div className="space-y-4 p-4 md:p-5">
+          <div className="grid gap-4 lg:grid-cols-12 lg:gap-4">
+            <div className="lg:col-span-9">
+              <InstrumentPicker
+                selected={selected}
+                onChange={s.setSelected}
+                disabled={running}
+                cached={s.cachedModels ?? {}}
+                sizes={MODEL_SIZES}
+                processed={processed}
+                labelledBy="parts-title"
+              />
+            </div>
+            <div className="flex flex-col gap-3 lg:col-span-3">
+              {!running ? (
+                <Button
+                  key="start"
+                  variant="signal"
+                  size="xl"
+                  onClick={s.process}
+                  disabled={blocked || selected.length === 0 || upToDate}
+                  aria-describedby={showStatus ? undefined : "process-hint"}
+                  className="w-full xl:h-20"
+                >
+                  {removeButtonLabel(selected)}
+                </Button>
+              ) : (
+                <Button key="cancel" size="xl" variant="outline" onClick={processing.userCancel} className="cta-type w-full xl:h-20">
+                  CANCEL
+                </Button>
+              )}
+              {!showStatus && (
+                <p id="process-hint" className="text-[13px] leading-[18px] text-muted-foreground">
+                  {selected.length === 0
+                    ? "Nothing picked yet."
+                    : upToDate
+                      ? `The player already has ${names.processed.toLowerCase()}. Change the parts or the quality to run it again.`
+                      : missing.length === 0
+                        ? "Already separated, so this applies straight away."
+                        : `Runs HTDemucs on this computer${runs.length > 1 ? `, ${runs.length} models one after another` : ""}.${
+                            downloadBytes > 0 ? ` Downloads ${formatDownloadSize(downloadBytes)} the first time.` : " The models are already here."
+                          }`}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {warning && (
+            <div
+              role={warning.level === "info" ? "note" : "alert"}
+              className={cn("flex items-start gap-3 py-1 pl-3 text-[13px] text-foreground", warning.level === "info" ? "border-l border-l-signal" : "border-l-2 border-l-destructive")}
+            >
+              <span className={cn("shrink-0 pt-px font-mono text-[11px] leading-5 font-medium tracking-[0.08em]", warning.level === "info" ? "text-signal" : "text-destructive")}>
+                {warning.level === "info" ? "NOTE" : "WARNING"}
+              </span>
+              <span>{warning.message}</span>
+            </div>
+          )}
+
+          {showStatus && (
+            <div className="border-t border-border pt-4">
+              <ProcessingProgress progress={p} />
+            </div>
+          )}
+
+          {processing.error && (
+            <div role="alert" className="grid grid-cols-[auto_1fr] gap-x-3 border-l-2 border-l-destructive py-1 pl-3 text-[13px] text-foreground">
+              <span className="row-span-2 pt-px font-mono text-[11px] leading-5 font-medium tracking-[0.08em] text-destructive">ERROR</span>
+              <p className="font-medium">{processing.error.message}</p>
+              {processing.error.detail && (
+                <details className="col-start-2 mt-1.5 text-xs text-muted-foreground">
+                  <summary className="inline-flex min-h-11 cursor-pointer items-center">Details</summary>
+                  <code className="mt-1 block font-mono break-all">{processing.error.detail}</code>
+                </details>
+              )}
+            </div>
+          )}
+          {running && processing.hiddenDuringRun && (
+            <p role="note" className="flex items-start gap-3 text-[13px] text-foreground">
+              <span className="shrink-0 pt-px font-mono text-[11px] leading-5 font-medium tracking-[0.08em] text-signal">NOTE</span>
+              Keep this tab in front while it works. Browsers slow down background tabs.
+            </p>
+          )}
+
+          <div className="border-t border-border pt-4">
+            <ProcessingSettings />
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
