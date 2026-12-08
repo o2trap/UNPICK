@@ -7,6 +7,7 @@ import { StudioProvider } from "@/components/studio/StudioProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ServiceWorkerRegister } from "@/components/pwa/ServiceWorkerRegister";
 import { InstallPrompt } from "@/components/pwa/InstallPrompt";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 
 // Type system: design-system/unpick/MASTER.md section 2. Archivo (with the width axis) for UI,
 // headings and engraved labels; IBM Plex Mono for every value; Newsreader for manual prose only.
@@ -59,6 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <ServiceWorkerRegister />
           </StudioProvider>
         </TooltipProvider>
+        <SpeedInsights />
       </body>
     </html>
   );
